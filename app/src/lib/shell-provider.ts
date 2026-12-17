@@ -100,6 +100,7 @@ export async function extractShell(
   pages: PageEvidence[],
   planId: string,
   name: string,
+  preparedRequest?: OpenAI.Responses.ResponseCreateParamsNonStreaming,
 ) {
   checkShellPages(pages);
   const client = new OpenAI({
@@ -107,12 +108,16 @@ export async function extractShell(
     maxRetries: 0,
     timeout: SHELL_TIMEOUT_MS,
   });
+  const aiStarted = performance.now();
   let response: OpenAI.Responses.Response | undefined;
   let responseId = "";
   const signal = AbortSignal.timeout(SHELL_TIMEOUT_MS);
   try {
     const stream = await client.responses.create(
-      { ...buildShellRequest(pages, planId, name), stream: true },
+      {
+        ...(preparedRequest ?? buildShellRequest(pages, planId, name)),
+        stream: true,
+      },
       { signal },
     );
     for await (const event of stream) {
@@ -193,9 +198,13 @@ export async function extractShell(
     });
   }
   try {
+    const aiMs = performance.now() - aiStarted;
+    const compileStart = performance.now();
+    const model = compileShell(draft, pages, planId, name);
     return {
       draft,
-      model: compileShell(draft, pages, planId, name),
+      model,
+      timing: { aiMs, compilationMs: performance.now() - compileStart },
       responseId: response.id,
       ...(usage ?? {
         inputTokens: 0,

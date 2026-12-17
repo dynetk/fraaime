@@ -12,6 +12,79 @@ import {
 import { processPlan } from "../src/workflows/process-plan";
 import { writeArtifact } from "../src/lib/storage";
 import type { PageEvidence } from "../src/lib/worker";
+
+test("room resume carries an uncertain repair checkpoint without releasing its original reservation or allowing a duplicate charge", async () => {
+  const db = await openLocal();
+  try {
+    const stamp = now();
+    await db.query(
+      "INSERT INTO projects(id,name,owner_email,created_at) VALUES('repair-p','Test','owner',$1)",
+      [stamp],
+    );
+    await db.query(
+      "INSERT INTO plans(id,project_id,filename,storage_key,size_bytes,created_at) VALUES('repair-plan','repair-p','test.pdf','none',1,$1)",
+      [stamp],
+    );
+    await db.query(
+      "INSERT INTO jobs(id,project_id,plan_id,state,phase,pages,budget_usd,created_at,updated_at) VALUES('repair-job','repair-p','repair-plan','failed','Stopped','[1,2]',10,$1,$1)",
+      [stamp],
+    );
+    for (const page of [0, -1, -2])
+      await db.query(
+        "INSERT INTO ai_calls(id,job_id,page,state,reserved_usd,cost_usd,model,result,created_at) VALUES($1,'repair-job',$2,'complete',0.2,0.1,'test',$3,$4)",
+        [
+          uid(),
+          page,
+          JSON.stringify({ kind: "project-shell", model: blankModel() }),
+          stamp,
+        ],
+      );
+    await db.query(
+      "INSERT INTO ai_calls(id,job_id,page,state,reserved_usd,cost_usd,model,response_id,output_tokens,result,created_at) VALUES('room-fail','repair-job',-3,'failed',0.5,0.3,'test','response',48000,$1,$2)",
+      [
+        JSON.stringify({
+          failure: { status: "incomplete", reason: "max_output_tokens" },
+        }),
+        stamp,
+      ],
+    );
+    await db.query(
+      "INSERT INTO ai_calls(id,job_id,page,state,reserved_usd,model,created_at) VALUES('repair-uncertain','repair-job',-4,'uncertain',0.4,'test',$1)",
+      [stamp],
+    );
+    const resumed = await db.transaction((tx) =>
+      resumeCompletedStages(tx, "repair-job", "owner"),
+    );
+    assert(resumed);
+    const copied = (
+      await db.query(
+        "SELECT state,reserved_usd,cost_usd FROM ai_calls WHERE job_id=$1 AND page=-4",
+        [resumed],
+      )
+    ).rows[0];
+    assert.equal(copied.state, "uncertain");
+    assert.equal(Number(copied.reserved_usd), 0);
+    assert.equal(
+      Number(
+        (
+          await db.query(
+            "SELECT reserved_usd FROM ai_calls WHERE id='repair-uncertain'",
+          )
+        ).rows[0].reserved_usd,
+      ),
+      0.4,
+    );
+    assert.equal(
+      Number(
+        (await db.query("SELECT budget_usd FROM jobs WHERE id=$1", [resumed]))
+          .rows[0].budget_usd,
+      ),
+      9,
+    );
+  } finally {
+    await db.close?.();
+  }
+});
 const failed = {
   id: "call",
   page: -2,

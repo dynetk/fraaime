@@ -89,6 +89,49 @@ const dim = (valueMm: number) => ({
   estimated: false,
   evidence: [ev(2)],
 });
+
+test("rejected opening host is automatically corrected only to a unique parallel source-backed wall", () => {
+  const b = baseDraft(),
+    base = compileShell(b, pages, "test", "Auto host");
+  const draft = ShellDetailDraft.parse({
+    version: 1,
+    wallTypes: [],
+    partitions: [],
+    roofs: [],
+    issues: [],
+    openings: [
+      {
+        id: "repair",
+        label: "South door",
+        tag: "D1",
+        kind: "door",
+        wallId: "L1-r0-w0",
+        center: [0.25, 0.9],
+        width: dim(900),
+        height: dim(2100),
+        sill: dim(0),
+        evidence: [ev()],
+      },
+    ],
+  });
+  const fixed = compileShellDetail(draft, base, b, pages, "test", true);
+  assert.equal(fixed.openings.find((o) => o.tag === "D1")?.wallId, "L1-r0-w2");
+  assert(fixed.issues.some((i) => i.finding?.code === "automatic-host-repair"));
+  assert.deepEqual(
+    fixed.levels.map((l) => l.voids),
+    base.levels.map((l) => l.voids),
+  );
+  const ambiguous = structuredClone(base);
+  ambiguous.walls.push({
+    ...ambiguous.walls.find((w) => w.id === "L1-r0-w2")!,
+    id: "parallel-copy",
+  });
+  const withheld = compileShellDetail(draft, ambiguous, b, pages, "test", true);
+  assert.equal(withheld.openings.length, 0);
+  assert(
+    withheld.unresolvedObservations?.some((o) => o.id === "detail-repair"),
+  );
+});
 function details() {
   const b = baseDraft();
   return ShellDetailDraft.parse({
@@ -673,4 +716,61 @@ test("room-only extraction cannot change accepted shell geometry and preserves e
   assert.equal(bad.trussZones![0].heightUnresolved, true);
   assert.equal(bad.trussZones![0].confirmed, false);
   assert(!("roomZones" in DetailResponseSchema.shape));
+});
+
+test("room-only compilation automatically fits a new trace with a printed clear dimension and never overwrites saved rooms", async () => {
+  const { compileRooms, RoomResponseSchema } =
+    await import("../src/lib/room-extraction");
+  const base = compileShell(baseDraft(), pages, "test", "Room fit");
+  const left = base.walls[0];
+  base.walls = [
+    {
+      ...left,
+      id: "left",
+      start: [150, 100],
+      end: [150, 2400],
+      thickness: 100,
+    },
+    {
+      ...left,
+      id: "right",
+      start: [2350, 100],
+      end: [2350, 2400],
+      thickness: 100,
+    },
+  ];
+  const draft = RoomResponseSchema.parse({
+    version: 1,
+    roomZones: [
+      {
+        id: "r",
+        roomId: "room",
+        label: "Room",
+        kind: "ceiling",
+        upperLevelId: null,
+        levelId: "L1",
+        corners: [
+          [0.12, 0.12],
+          [0.28, 0.12],
+          [0.28, 0.28],
+          [0.12, 0.28],
+        ],
+        clearWidth: dim(2100),
+        clearDepth: dim(2000),
+        ceilingHeight: { valueMm: null, estimated: false, evidence: [] },
+        evidence: [ev()],
+      },
+    ],
+    issues: [],
+  });
+  const result = compileRooms(draft, base, baseDraft(), pages, "test");
+  const zone = result.trussZones![0];
+  assert.equal(zone.width, 2100);
+  assert.equal(zone.heightUnresolved, true);
+  assert.equal(zone.confirmed, false);
+  assert(result.issues.some((i) => i.printedMm === 2100));
+  assert.deepEqual(result.walls, base.walls);
+  zone.width = 2000;
+  const renewed = compileRooms(draft, result, baseDraft(), pages, "test");
+  assert.equal(renewed.trussZones![0].width, 2000);
 });

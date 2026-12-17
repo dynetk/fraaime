@@ -477,6 +477,30 @@ const handler = route(async (r) => {
       return Response.json({ jobId });
     }
   }
+  if (resource === "jobs" && id && action === "metrics" && r.method === "GET") {
+    const job = (
+      await db.query<{
+        project_id: string;
+        created_at: string;
+        updated_at: string;
+        state: string;
+      }>(
+        "SELECT project_id,created_at,updated_at,state FROM jobs WHERE id=$1",
+        [id],
+      )
+    ).rows[0];
+    if (!job) throw new HttpError(404, "Job missing");
+    await projectAccess(job.project_id, user, "read");
+    const metrics = await db.query<{ detail: unknown }>(
+      "SELECT detail FROM audit WHERE project_id=$1 AND action='processing.metrics' AND detail->>'jobId'=$2 ORDER BY created_at",
+      [job.project_id, id],
+    );
+    return Response.json({
+      jobId: id,
+      ...job,
+      stages: metrics.rows.map((r) => r.detail),
+    });
+  }
   if (resource === "jobs" && id && r.method === "POST") {
     const q = await db.query<{
       id: string;

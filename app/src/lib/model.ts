@@ -140,6 +140,21 @@ export const TrussZone = z.object({
 });
 // Editor-only metadata is separate from the AI's strictly required output schema.
 export const ModelSchema = ExtractionModelSchema.extend({
+  issues: z
+    .array(
+      Issue.extend({
+        printedMm: z.number().positive().optional(),
+        finding: z
+          .object({
+            kind: z.enum(["action", "assumption", "information", "superseded"]),
+            code: z.string(),
+            supersededBy: z.string().optional(),
+            basis: z.string().optional(),
+          })
+          .optional(),
+      }),
+    )
+    .max(5000),
   furniture: z.array(FurnitureSchema).max(200).optional(),
   trussZones: z.array(TrussZone).max(500).optional(),
   framingQuantities: z
@@ -424,6 +439,12 @@ export function validateModel(model: BuildingModel): ModelIssue[] {
         zone.id,
         "Shared floor/ceiling zone needs a different existing upper floor.",
       );
+    if (
+      zone.confirmed &&
+      zone.kind !== "slab-on-grade" &&
+      (zone.heightUnresolved || zone.ceilingHeight <= 0)
+    )
+      add(zone.id, "A confirmed room needs a source-backed ceiling height.");
     if (!zone.confirmed)
       add(
         zone.id,

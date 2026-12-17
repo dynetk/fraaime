@@ -1,10 +1,14 @@
+import { ProcessingTrace } from "../lib/processing-metrics";
+import { selectStageEvidence } from "../lib/stage-evidence";
+import { buildFocusedRepairRequest } from "../lib/focused-repair";
+import { refreshFindings } from "../lib/model-findings";
 import { FatalError } from "workflow";
 import {
   countRequestReservation,
   budgetLimitMessage,
 } from "../lib/request-budget";
 import { processingErrorMessage } from "../lib/processing-error";
-import { database, now, uid } from "../lib/db";
+import { database, now, uid, audit } from "../lib/db";
 import {
   worker,
   pageEvidence,
@@ -48,6 +52,36 @@ type Job = {
   base_head: string | null;
   budget_usd: number;
 };
+async function recordTrace(
+  job: Job,
+  stage: string,
+  trace: ProcessingTrace,
+  extra: Record<string, unknown> = {},
+) {
+  const detail = {
+    jobId: job.id,
+    stage,
+    startedAt: trace.startedAt,
+    finishedAt: now(),
+    metrics: trace.metrics,
+    ...extra,
+  };
+  console.log("Processing metrics", detail);
+  try {
+    await audit(
+      await database(),
+      "system",
+      "processing.metrics",
+      job.project_id,
+      detail,
+    );
+  } catch {
+    console.warn("Processing metrics persistence failed", {
+      jobId: job.id,
+      stage,
+    });
+  }
+}
 async function getJob(id: string) {
   const db = await database();
   const { rows } = await db.query<Job & Record<string, unknown>>(
@@ -104,10 +138,13 @@ async function inspect(jobId: string) {
     "SELECT manifest FROM plans WHERE id=$1",
     [j.plan_id],
   );
+  const trace = new ProcessingTrace();
   const native =
     old.rows[0].manifest?.indexingVersion === 1
       ? old.rows[0].manifest
-      : await worker<Manifest>("/inspect", j.plan_id);
+      : await trace.measure("inspection", () =>
+          worker<Manifest>("/inspect", j.plan_id),
+        );
   const manifest = await updateIndex(jobId, () => ({
     ...native,
     indexingVersion: 1,
@@ -116,6 +153,10 @@ async function inspect(jobId: string) {
   const pages = manifest.sheets
     .filter(needsTitleOcr)
     .map((sheet) => sheet.page);
+  await recordTrace(j, "inspection", trace, {
+    ocrPages: pages.length,
+    cacheHit: old.rows[0].manifest?.indexingVersion === 1,
+  });
   console.log("Title indexing", { jobId, ocrPages: pages.length });
   return pages;
 }
@@ -139,11 +180,15 @@ async function readSheetTitle(
     `Reading drawing titles with OCR · ${position}/${count} · page ${page}`,
   );
   console.log("Title OCR", { jobId, page });
-  const ocr = TitleOcrSchema.parse(await worker("/ocr", j.plan_id, page));
+  const trace = new ProcessingTrace();
+  const ocr = TitleOcrSchema.parse(
+    await trace.measure("ocr", () => worker("/ocr", j.plan_id, page), page),
+  );
   await updateIndex(jobId, (current) => ({
     ...current!,
     sheets: current!.sheets.map((s) => (s.page === page ? { ...s, ocr } : s)),
   }));
+  await recordTrace(j, "ocr", trace, { page });
 }
 async function finishIndex(jobId: string) {
   "use step";
@@ -215,7 +260,9 @@ async function prepareShellPage(jobId: string, page: number) {
   "use step";
   const j = await getJob(jobId);
   await phase(jobId, `Preparing source page ${page}`);
-  await pageEvidence(j.plan_id, page);
+  const trace = new ProcessingTrace();
+  await pageEvidence(j.plan_id, page, trace);
+  await recordTrace(j, "page-preparation", trace, { page });
   // Large image payloads stay in private artifact storage, outside workflow history.
 }
 async function extractProjectShell(
@@ -228,44 +275,117 @@ async function extractProjectShell(
   roomsRequested = false,
   roomStage = false,
   roomsOnly = false,
+  repairStage = false,
 ) {
   "use step";
   const j = await getJob(jobId),
     db = await database();
-  const checkpoint = roomStage ? -3 : openingStage ? -2 : detailStage ? -1 : 0;
+  const checkpoint = repairStage
+    ? -4
+    : roomStage
+      ? -3
+      : openingStage
+        ? -2
+        : detailStage
+          ? -1
+          : 0;
+  const trace = new ProcessingTrace();
+  const stageName = repairStage
+    ? "focused-repair"
+    : roomStage
+      ? "rooms"
+      : openingStage
+        ? "openings"
+        : detailStage
+          ? "details"
+          : "shell";
   const old = await db.query<{ state: string; result: ShellResult }>(
     "SELECT state,result FROM ai_calls WHERE job_id=$1 AND page=$2",
     [jobId, checkpoint],
   );
   if (old.rows[0]?.state === "complete") return;
+  if (repairStage && old.rows[0]) return; // Never duplicate an uncertain repair charge.
   if (old.rows[0])
     throw new FatalError(
       "Previous shell API call has uncertain status. No automatic duplicate charge; review before starting a new job.",
     );
   const pages: PageEvidence[] = [];
-  for (const page of j.pages) pages.push(await pageEvidence(j.plan_id, page));
+  for (let i = 0; i < j.pages.length; i += 2) {
+    const batch = await Promise.allSettled(
+      j.pages
+        .slice(i, i + 2)
+        .map((page) => pageEvidence(j.plan_id, page, trace)),
+    );
+    for (const result of batch) {
+      if (result.status === "rejected") throw result.reason;
+      pages.push(result.value);
+    }
+  }
   const base = detailStage
     ? (
         await db.query<{ result: ShellResult }>(
-          "SELECT result FROM ai_calls WHERE job_id=$1 AND page=$2 AND state='complete'",
-          [jobId, roomStage ? (roomsOnly ? 0 : -2) : openingStage ? -1 : 0],
+          "SELECT result FROM ai_calls WHERE job_id=$1 AND page=ANY($2::int[]) AND state='complete' ORDER BY page ASC LIMIT 1",
+          [
+            jobId,
+            roomStage
+              ? roomsOnly
+                ? [0]
+                : [-2]
+              : repairStage
+                ? [-3, -2]
+                : openingStage
+                  ? [-1]
+                  : [0],
+          ],
         )
       ).rows[0]?.result
     : undefined;
   if (detailStage && (!base || base.kind !== "project-shell"))
     throw new FatalError("Completed base shell required before details.");
   await phase(jobId, "Checking AI input size and budget");
-  const estimate = await countRequestReservation(
-    detailStage
-      ? await buildShellDetailRequest(
+  const manifest = (
+    await db.query<{ manifest: Manifest }>(
+      "SELECT manifest FROM plans WHERE id=$1",
+      [j.plan_id],
+    )
+  ).rows[0]?.manifest;
+  const evidencePages =
+    detailStage && !repairStage
+      ? selectStageEvidence(
           pages,
-          j.plan_id,
-          base!.model,
           base!.draft,
-          openingStage,
-          roomStage,
+          base!.model,
+          roomStage ? "rooms" : openingStage ? "openings" : "details",
+          manifest,
         )
-      : buildShellRequest(pages, j.plan_id, name),
+      : pages;
+  const focused = repairStage
+    ? await trace.measure("request_preparation", () =>
+        buildFocusedRepairRequest(pages, base!.model, base!.draft),
+      )
+    : null;
+  if (repairStage && !focused) {
+    await recordTrace(j, stageName, trace, {
+      skipped: "No safely scoped repair targets",
+    });
+    return;
+  }
+  const request =
+    focused?.request ??
+    (await trace.measure("request_preparation", async () =>
+      detailStage
+        ? buildShellDetailRequest(
+            evidencePages,
+            j.plan_id,
+            base!.model,
+            base!.draft,
+            openingStage,
+            roomStage,
+          )
+        : buildShellRequest(pages, j.plan_id, name),
+    ));
+  const estimate = await trace.measure("token_counting", () =>
+    countRequestReservation(request),
   );
   const reserved = estimate.reservedUsd,
     callId = uid();
@@ -309,14 +429,17 @@ async function extractProjectShell(
   });
   await phase(
     jobId,
-    roomStage
-      ? "Extracting room candidates without changing the saved shell"
-      : openingStage
-        ? "Matching door/window schedules and placing openings"
-        : detailStage
-          ? "Adding interior/exterior walls and roof surfaces"
-          : "Reconciling floor plans, elevations, and sections",
+    repairStage
+      ? "Automatically correcting remaining opening placements"
+      : roomStage
+        ? "Extracting room candidates without changing the saved shell"
+        : openingStage
+          ? "Matching door/window schedules and placing openings"
+          : detailStage
+            ? "Adding interior/exterior walls and roof surfaces"
+            : "Reconciling floor plans, elevations, and sections",
   );
+  const generationStarted = performance.now();
   try {
     const result = detailStage
       ? await extractShellDetail(
@@ -326,11 +449,16 @@ async function extractProjectShell(
           base!.draft,
           openingStage,
           roomStage,
+          request,
+          focused?.targets,
         )
-      : await extractShell(pages, j.plan_id, name);
+      : await extractShell(pages, j.plan_id, name, request);
     const stored: ShellResult = {
       kind: "project-shell",
-      model: result.model,
+      model: refreshFindings(result.model),
+      ...(repairStage
+        ? { repairComplete: true, roomsComplete: base!.roomsComplete }
+        : {}),
       draft: detailStage ? base!.draft : (result.draft as ShellResult["draft"]),
       sourcePages: j.pages,
       detailRequested,
@@ -343,33 +471,72 @@ async function extractProjectShell(
       ...(openingStage ? { openingsComplete: true } : {}),
       ...(detailStage
         ? {
-            detailDraft: (openingStage || roomStage
+            detailDraft: (openingStage || roomStage || repairStage
               ? base!.detailDraft
               : result.draft) as NonNullable<ShellResult["detailDraft"]>,
           }
         : {}),
     };
-    await db.transaction(async (tx) => {
-      await tx.query(
-        "UPDATE ai_calls SET state='complete',result=$1,cost_usd=$2,input_tokens=$3,output_tokens=$4,response_id=$5 WHERE id=$6",
-        [
-          JSON.stringify(stored),
-          usageCost(
+    await trace.measure("persistence", () =>
+      db.transaction(async (tx) => {
+        await tx.query(
+          "UPDATE ai_calls SET state='complete',result=$1,cost_usd=$2,input_tokens=$3,output_tokens=$4,response_id=$5 WHERE id=$6",
+          [
+            JSON.stringify(stored),
+            usageCost(
+              result.inputTokens,
+              result.outputTokens,
+              result.cachedInputTokens,
+              SOL_MODEL,
+            ),
             result.inputTokens,
             result.outputTokens,
-            result.cachedInputTokens,
-            SOL_MODEL,
-          ),
-          result.inputTokens,
-          result.outputTokens,
-          result.responseId,
-          callId,
-        ],
-      );
-      await tx.query(
-        "UPDATE jobs SET completed_pages=$1,updated_at=$2 WHERE id=$3",
-        [JSON.stringify(j.pages), now(), jobId],
-      );
+            result.responseId,
+            callId,
+          ],
+        );
+        await tx.query(
+          "UPDATE jobs SET completed_pages=$1,updated_at=$2 WHERE id=$3",
+          [JSON.stringify(j.pages), now(), jobId],
+        );
+      }),
+    );
+    trace.metrics.push(
+      {
+        operation: "ai_response",
+        durationMs: Math.round(result.timing.aiMs),
+        status: "complete",
+      },
+      {
+        operation: "compilation",
+        durationMs: Math.round(result.timing.compilationMs),
+        status: "complete",
+      },
+    );
+    await recordTrace(j, stageName, trace, {
+      checkpoint,
+      sourcePages: evidencePages.map((p) => p.page),
+      imageCount: Array.isArray(request.input)
+        ? request.input.reduce(
+            (n, item) =>
+              n +
+              ("content" in item && Array.isArray(item.content)
+                ? item.content.filter((c) => c.type === "input_image").length
+                : 0),
+            0,
+          )
+        : 0,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      cachedInputTokens: result.cachedInputTokens,
+      reasoningTokens: result.reasoningTokens,
+      costUsd: usageCost(
+        result.inputTokens,
+        result.outputTokens,
+        result.cachedInputTokens,
+        SOL_MODEL,
+      ),
+      repairTargets: focused?.targets,
     });
   } catch (error) {
     const details = error instanceof ExtractionFailure ? error.details : null,
@@ -399,6 +566,17 @@ async function extractProjectShell(
           : null,
       ],
     );
+    trace.metrics.push({
+      operation: "ai_response_or_compilation",
+      durationMs: Math.round(performance.now() - generationStarted),
+      status: "failed",
+    });
+    await recordTrace(j, stageName, trace, {
+      status: "failed",
+      responseId: details?.responseId,
+      usage: u,
+    });
+    if (repairStage) return; // Keep the prior completed model and continue.
     const stage = roomStage
       ? "Room extraction"
       : openingStage
@@ -510,6 +688,13 @@ async function extractPage(jobId: string, page: number, context: string) {
   }
 }
 extractPage.maxRetries = 2;
+async function noteRepairSkip(jobId: string, message: string) {
+  "use step";
+  const job = await getJob(jobId);
+  await recordTrace(job, "focused-repair", new ProcessingTrace(), {
+    skipped: message,
+  });
+}
 async function finish(jobId: string) {
   "use step";
   const j = await getJob(jobId),
@@ -536,7 +721,11 @@ async function finish(jobId: string) {
       resolved: false,
       resolution: "",
     });
-  await saveCandidate(db, j.project_id, jobId, j.base_head, model);
+  const trace = new ProcessingTrace();
+  await trace.measure("persistence", () =>
+    saveCandidate(db, j.project_id, jobId, j.base_head, refreshFindings(model)),
+  );
+  await recordTrace(j, "finish", trace);
   await db.query(
     "UPDATE jobs SET state='needs_review',phase='Draft ready for review',updated_at=$1 WHERE id=$2 AND state<>'cancelled'",
     [now(), jobId],
@@ -595,15 +784,31 @@ export async function processPlan(jobId: string, mode: "inspect" | "extract") {
   try {
     if (mode === "inspect") {
       const pages = await inspect(jobId);
-      for (let i = 0; i < pages.length; i++)
-        await readSheetTitle(jobId, pages[i], i + 1, pages.length);
+      for (let i = 0; i < pages.length; i += 2) {
+        const batch = await Promise.allSettled(
+          pages
+            .slice(i, i + 2)
+            .map((page, n) =>
+              readSheetTitle(jobId, page, i + n + 1, pages.length),
+            ),
+        );
+        for (const result of batch)
+          if (result.status === "rejected") throw result.reason;
+      }
       await finishIndex(jobId);
       return;
     }
     const prepared = await prepare(jobId);
     if (prepared.fusion) {
-      for (const page of prepared.job.pages)
-        await prepareShellPage(jobId, page);
+      for (let i = 0; i < prepared.job.pages.length; i += 2) {
+        const batch = await Promise.allSettled(
+          prepared.job.pages
+            .slice(i, i + 2)
+            .map((page) => prepareShellPage(jobId, page)),
+        );
+        for (const result of batch)
+          if (result.status === "rejected") throw result.reason;
+      }
       await extractProjectShell(
         jobId,
         prepared.name,
@@ -636,6 +841,24 @@ export async function processPlan(jobId: string, mode: "inspect" | "extract") {
           true,
           prepared.roomsOnly,
         );
+      if (prepared.openings && !prepared.roomsOnly) {
+        try {
+          await extractProjectShell(
+            jobId,
+            prepared.name,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            true,
+          );
+        } catch (error) {
+          await noteRepairSkip(jobId, processingErrorMessage(error));
+        }
+      }
       await finish(jobId);
       return;
     }

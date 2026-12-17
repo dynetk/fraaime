@@ -60,7 +60,9 @@ export async function resumeCompletedStages(
       [jobId],
     )
   ).rows;
-  const unfinished = calls.filter((c) => c.state !== "complete");
+  const unfinished = calls.filter(
+    (c) => c.state !== "complete" && c.page !== -4,
+  );
   if (!unfinished.length) return null;
   if (
     unfinished.length !== 1 ||
@@ -75,7 +77,10 @@ export async function resumeCompletedStages(
       409,
       "The previous AI call has an unknown or non-recoverable result. No duplicate call was made. Review the attempt before starting a separate extraction.",
     );
-  const completed = calls.filter((c) => c.state === "complete");
+  const repair = calls.find((c) => c.page === -4);
+  const completed = calls.filter(
+    (c) => c.state === "complete" && c.page !== -4,
+  );
   const roomStage = unfinished[0].page === -3;
   const expected = roomStage
     ? completed.some((c) => c.page === -2)
@@ -129,6 +134,11 @@ export async function resumeCompletedStages(
     await tx.query(
       "INSERT INTO ai_calls(id,job_id,page,state,reserved_usd,cost_usd,input_tokens,output_tokens,model,result,response_id,created_at) SELECT $1,$2,page,'complete',0,0,0,0,model,result,response_id,$3 FROM ai_calls WHERE id=$4",
       [uid(), id, stamp, call.id],
+    );
+  if (repair)
+    await tx.query(
+      "INSERT INTO ai_calls(id,job_id,page,state,reserved_usd,cost_usd,input_tokens,output_tokens,model,result,response_id,error,created_at) SELECT $1,$2,page,state,0,0,0,0,model,result,response_id,error,$3 FROM ai_calls WHERE id=$4",
+      [uid(), id, stamp, repair.id],
     );
   await audit(tx, email, "job.resumed", job.project_id, {
     sourceJobId: jobId,

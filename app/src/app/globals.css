@@ -1251,3 +1251,28 @@ td button {
 .tour-empty { padding: 40px; background: #f4f4f2; border: 1px solid var(--line); }
 @media (max-width: 1150px) { .tour-layout { grid-template-columns: minmax(0, 1fr); } .tour-sidebar { display: block; } .tour-map { height: 300px; } .tour-catalog { grid-template-columns: repeat(5, 1fr); } }
 @media (max-width: 600px) { .tour-toolbar { gap: 10px; } .tour-toolbar > div:first-child { width: 100%; } .tour-caption { left: 8px; right: 8px; } .tour-caption span { font-size: 12px; } .tour-viewport { height: 430px; } .tour-navigation { flex-direction: column; align-items: stretch; } .tour-catalog { grid-template-columns: 1fr 1fr; } .tour-empty { padding: 20px; } }
+
+.review-task {
+  border-top: 1px solid var(--line);
+  padding: 13px 0;
+  overflow-wrap: anywhere;
+}
+.review-task > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 15px;
+}
+.review-task > summary small {
+  margin-left: 12px;
+  font-weight: 400;
+}
+.review-task > summary strong { color: #92411b; }
+.review-note {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.55;
+  font-size: 14px;
+}
+.review-note label { display: inline; }
+.review-note input { width: auto; }
+.review-task form:not(:has(input:checked)) .review-selected { display: none; }

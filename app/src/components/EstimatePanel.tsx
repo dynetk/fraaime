@@ -161,9 +161,17 @@ export default function EstimatePanel({
             dollar total. This is a partial mock estimate until the new
             estimating rules are confirmed.
           </p>
-          {estimate.framingQuantities.warnings.map((w, i) => (
-            <p key={i}>{w}</p>
-          ))}
+          {!!estimate.framingQuantities.warnings.length && (
+            <details>
+              <summary>
+                {estimate.framingQuantities.warnings.length} truss checks ·{" "}
+                {estimate.missingRoomHeights} missing room heights
+              </summary>
+              {estimate.framingQuantities.warnings.map((w, i) => (
+                <p key={i}>{w}</p>
+              ))}
+            </details>
+          )}
         </div>
       )}
       <p className="fineprint">
@@ -276,12 +284,37 @@ export default function EstimatePanel({
               members, or include modeled floor/roof framing below.
             </p>
           )}
+          {!!estimate.modelingAssumptions.length && (
+            <details className="estimate-caution">
+              <summary>
+                Modeling assumptions ({estimate.modelingAssumptions.length})
+              </summary>
+              {estimate.modelingAssumptions.map((a, i) => (
+                <p key={i}>
+                  {a.description} ({a.affected} findings)
+                </p>
+              ))}
+            </details>
+          )}
           {(estimate.unresolvedIssues > 0 ||
             estimate.unconfirmedScales > 0 ||
-            estimate.unpricedBoxes > 0) && (
+            estimate.unpricedBoxes > 0 ||
+            estimate.excludedRows > 0 ||
+            estimate.skylightRows > 0 ||
+            estimate.uncertainScheduleTags > 0) && (
             <p className="estimate-caution">
-              Model review needed: {estimate.unresolvedIssues} unresolved issues
-              · {estimate.unconfirmedScales} unconfirmed scales ·{" "}
+              {estimate.uncertainScheduleTags > 0 && (
+                <>
+                  {estimate.uncertainScheduleTags} schedule tags need quantity
+                  or scope checks ·{" "}
+                </>
+              )}
+              {estimate.unresolvedIssues} review tasks (
+              {estimate.reviewEvidence} checks and notes) ·{" "}
+              {estimate.missingWallOpenings} missing scheduled wall openings ·{" "}
+              {estimate.skylightRows} skylight rows requiring separate
+              coordination · {estimate.excludedRows} gate or enclosure rows
+              excluded · {estimate.unconfirmedScales} unconfirmed scales ·{" "}
               {estimate.unpricedBoxes} unpriced generic boxes. Missing or
               inferred geometry changes this budget.
             </p>

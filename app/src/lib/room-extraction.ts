@@ -1,3 +1,4 @@
+import { applyRoomFits } from "./room-dimensions";
 import { z } from "zod";
 import { ModelSchema, type BuildingModel, type Evidence } from "./model";
 import type { ShellDraftData } from "./shell";
@@ -54,16 +55,27 @@ export function compileRooms(
       }));
   m.trussZones ??= [];
   m.unresolvedObservations ??= [];
-  let serial = 0;
-  const issue = (message: string, elementId: string | null = null) =>
+  const created = new Set<string>();
+  let serial = m.issues.filter((i) =>
+    i.id.startsWith("rooms-" + planId + "-"),
+  ).length;
+  const usedIssueIds = new Set(m.issues.map((i) => i.id));
+  const issue = (
+    message: string,
+    elementId: string | null = null,
+    printedMm?: number,
+  ) => {
+    while (usedIssueIds.has(`rooms-${planId}-${serial}`)) serial++;
     m.issues.push({
       id: `rooms-${planId}-${serial++}`,
       elementId,
+      ...(printedMm ? { printedMm } : {}),
       severity: "warning",
       message,
       resolved: false,
       resolution: "",
     });
+  };
   for (const r of draft.roomZones) {
     const id = `room-${planId}-${r.id}`;
     // A rerun cannot replace a manual zone, even if the provider changes its room ID.
@@ -108,7 +120,9 @@ export function compileRooms(
       continue;
     }
     const heightUnresolved =
-      height === null || !evidence(r.ceilingHeight.evidence).length;
+      height === null ||
+      height === 0 ||
+      !evidence(r.ceilingHeight.evidence).length;
     const points = r.corners.map(planTransform(c, p)),
       [a, b, , d] = points;
     let width = Math.hypot(b[0] - a[0], b[1] - a[1]),
@@ -127,7 +141,7 @@ export function compileRooms(
       reject("Room corners do not form a calibrated rectangle.");
       continue;
     }
-    // Do not silently adjust location to reconcile inconsistent dimensions.
+    // Preserve the original trace for audit before testing the opposing faces.
     let conflict = false;
     for (const [name, traced, dim] of [
       ["width", width, r.clearWidth],
@@ -142,6 +156,7 @@ export function compileRooms(
         issue(
           `${r.label}: traced ${name} ${(traced / 304.8).toFixed(2)} ft differs from printed clear ${name} ${(dim.valueMm / 304.8).toFixed(2)} ft. Correct walls/room against the source before confirmation.`,
           id,
+          dim.valueMm,
         );
         conflict = true;
       }
@@ -183,17 +198,23 @@ export function compileRooms(
       continue;
     }
     m.trussZones.push(zone);
+    created.add(zone.id);
     if (heightUnresolved)
       issue(
         `${r.label}: ceiling height required. The outline is retained for editing; no trusses or quantities are generated until a source-backed height is entered.`,
         id,
       );
-    if (r.ceilingHeight.estimated || conflict)
+    if (r.ceilingHeight.estimated && !heightUnresolved)
+      issue(
+        `${r.label}: the ceiling height is a graphical estimate. Verify the local datum against a dimensioned section.`,
+        id,
+      );
+    if (conflict)
       issue(
         `${r.label}: confirm the source dimensions and local ceiling datum; this candidate is unverified.`,
         id,
       );
   }
   for (const i of draft.issues) issue(i.message);
-  return ModelSchema.parse(m);
+  return ModelSchema.parse(applyRoomFits(m, created));
 }

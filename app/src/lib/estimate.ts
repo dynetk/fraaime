@@ -1,3 +1,4 @@
+import { modelFindings } from "./model-findings";
 import {
   legacyFramingArea,
   modelTrusses,
@@ -65,6 +66,7 @@ export function buildEstimate(
   model: BuildingModel,
   input: EstimateSettings = model.estimate ?? MOCK_ESTIMATE_SETTINGS,
 ) {
+  const findings = modelFindings(model);
   const settings = EstimateSettingsSchema.parse(input),
     quantities: Quantity[] = [];
   // Lorenzo: wall studs, tracks and header C members share one LF price.
@@ -365,7 +367,18 @@ export function buildEstimate(
     floorArea: round(floorArea),
     roofArea: round(roofArea),
     unpricedBoxes: model.components.filter((c) => c.kind === "box").length,
-    unresolvedIssues: model.issues.filter((i) => !i.resolved).length,
+    unresolvedIssues: findings.actions.length,
+    reviewEvidence: findings.actions.reduce((n, g) => n + g.issues.length, 0),
+    missingWallOpenings: findings.coverage.missing,
+    uncertainScheduleTags: findings.coverage.uncertain.length,
+    skylightRows: findings.coverage.roof.length,
+    excludedRows:
+      findings.coverage.site.length + findings.coverage.enclosure.length,
+    missingRoomHeights: findings.missingRoomHeights,
+    modelingAssumptions: findings.assumptions.map((g) => ({
+      description: g.title,
+      affected: g.issues.length,
+    })),
     unconfirmedScales: model.calibrations.filter((c) => !c.confirmed).length,
     exclusions: ESTIMATE_EXCLUSIONS,
   };
@@ -433,7 +446,24 @@ export function estimateCsv(
     ["Floor framing included", estimate.settings.includeFloorFraming],
     ["Roof framing included", estimate.settings.includeRoofFraming],
     ["Unpriced generic boxes", estimate.unpricedBoxes],
-    ["Unresolved model issues", estimate.unresolvedIssues],
+    ["Review tasks", estimate.unresolvedIssues],
+    ["Supporting checks and notes", estimate.reviewEvidence],
+    ["Missing scheduled wall placements", estimate.missingWallOpenings],
+    [
+      "Schedule tags with ambiguous scope or quantity",
+      estimate.uncertainScheduleTags,
+    ],
+    [
+      "Roof skylight rows requiring separate coordination",
+      estimate.skylightRows,
+    ],
+    ["Excluded gate and shower enclosure rows", estimate.excludedRows],
+    ["Unknown room heights", estimate.missingRoomHeights],
+    ...estimate.modelingAssumptions.map((a) => [
+      "Modeling assumption",
+      a.description,
+      a.affected,
+    ]),
     ["Unconfirmed scales", estimate.unconfirmedScales],
     [],
     ["Assumptions and exclusions"],

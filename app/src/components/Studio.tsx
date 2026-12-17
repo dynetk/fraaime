@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { useDialog } from "./useDialog";
+import ModelFindings from "./ModelFindings";
+import { modelFindings, recordReview } from "@/lib/model-findings";
 import Brand from "./Brand";
 import PlanProcessing from "./PlanProcessing";
 import {
@@ -18,7 +20,6 @@ import {
   BuildingModel,
   blankModel,
   ModelSchema,
-  validateModel,
   formatFeet,
   feet,
   length,
@@ -424,8 +425,9 @@ export default function Studio() {
       />
     </label>
   );
-  const unresolved = model.issues.filter((i) => !i.resolved),
-    validation = validateModel(model),
+  const reviewSummary = useMemo(() => modelFindings(model), [model]),
+    unresolved = reviewSummary.actions,
+    validation = reviewSummary.validation,
     hasErrors = validation.some((i) => i.severity === "error");
   return (
     <div className="app-shell">
@@ -580,7 +582,12 @@ export default function Studio() {
               <div className="tabs">
                 {(
                   [
-                    "model", "walkthrough", "sheets", "schedule", "estimate", "review",
+                    "model",
+                    "walkthrough",
+                    "sheets",
+                    "schedule",
+                    "estimate",
+                    "review",
                   ] as const
                 ).map((t) => (
                   <button
@@ -631,6 +638,14 @@ export default function Studio() {
               )}
               {tab === "model" && (
                 <>
+                  <p className="fineprint">
+                    Automatically modeled · {reviewSummary.actions.length}{" "}
+                    review tasks · {reviewSummary.assumptions.length} shared
+                    assumptions.{" "}
+                    <button onClick={() => setTab("review")}>
+                      View model completeness
+                    </button>
+                  </p>
                   <div className="framing-controls">
                     <div
                       className="toolgroup"
@@ -1714,6 +1729,7 @@ export default function Studio() {
                             <tr>
                               <th>Tag</th>
                               <th>Kind / tag meaning</th>
+                              <th>Scope</th>
                               <th>Quantity</th>
                               <th>Width × height</th>
                               <th>Source</th>
@@ -1725,6 +1741,9 @@ export default function Studio() {
                                 <td>{o.tag}</td>
                                 <td>
                                   {o.kind} / {o.tagRole}
+                                </td>
+                                <td>
+                                  {reviewSummary.coverage.scopes.get(o.id)}
                                 </td>
                                 <td>{o.quantity ?? "Unknown"}</td>
                                 <td>
@@ -1814,10 +1833,11 @@ export default function Studio() {
               )}
               {tab === "review" && (
                 <section className="panel">
-                  <h2>Review before you rely on it.</h2>
+                  <h2>Model completeness and assumptions</h2>
                   <p>
-                    Resolve uncertainty against the drawings. Marking reviewed
-                    records a human decision, not engineering approval.
+                    The model uses labeled assumptions where drawings leave
+                    visual details open. Remaining geometry problems are listed
+                    below. Human review is recorded separately.
                   </p>
                   <h3>Drawing scales</h3>
                   {!model.calibrations.length && (
@@ -1847,14 +1867,45 @@ export default function Studio() {
                       </label>
                     </div>
                   ))}
-                  {!!model.unresolvedObservations?.length && (
-                    <>
-                      <h3>Observations needing geometry review</h3>
+                  <ModelFindings
+                    model={model}
+                    review={reviewSummary}
+                    onChange={change}
+                    onError={setError}
+                    onSchedule={() => setTab("schedule")}
+                    onReopen={(index) => {
+                      const next = structuredClone(model);
+                      const issue = next.issues[index];
+                      if (issue) {
+                        issue.resolved = false;
+                        issue.resolution = "";
+                        change(next);
+                      }
+                    }}
+                    onInspect={(id) => {
+                      setFraming(true);
+                      setSelected(id);
+                      setTab("model");
+                    }}
+                    onResolve={async (key, ids) => {
+                      const reason = await prompt(
+                        "Describe the source check, correction, or accepted limitation. This does not repair geometry.",
+                      );
+                      if (!reason?.trim()) return;
+                      change(recordReview(model, key, ids, reason));
+                    }}
+                  />
+                  {!!reviewSummary.observations.length && (
+                    <details>
+                      <summary>
+                        Source drawings for {reviewSummary.observations.length}{" "}
+                        withheld elements
+                      </summary>
                       <p>
                         These observations are retained but are not drawn. Check
                         their source before adding or correcting model geometry.
                       </p>
-                      {model.unresolvedObservations.map((o, index) => (
+                      {reviewSummary.observations.map((o, index) => (
                         <details className="issue" key={`${o.id}-${index}`}>
                           <summary>
                             {o.label || o.id} · {o.kind}
@@ -1876,55 +1927,8 @@ export default function Studio() {
                           ))}
                         </details>
                       ))}
-                    </>
+                    </details>
                   )}
-                  <h3>Model checks</h3>
-                  {validation.map((i, n) => (
-                    <div className="issue" key={n}>
-                      <b>{i.severity}</b> {i.message}
-                      {i.elementId && (
-                        <button
-                          onClick={async () => {
-                            setSelected(i.elementId);
-                            setTab("model");
-                          }}
-                        >
-                          Inspect element
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  {model.issues.map((i) => (
-                    <div
-                      className={"issue " + (i.resolved ? "resolved" : "")}
-                      key={i.id}
-                    >
-                      <b>{i.severity}</b>
-                      <p>{i.message}</p>
-                      <p className="fineprint">{i.resolution}</p>
-                      <button
-                        onClick={async () => {
-                          const reason = i.resolved
-                            ? ""
-                            : await prompt(
-                                "Describe the correction or reason this issue is accepted",
-                              );
-                          if (
-                            reason === null ||
-                            (!i.resolved && !reason?.trim())
-                          )
-                            return;
-                          const next = structuredClone(model),
-                            issue = next.issues.find((x) => x.id === i.id)!;
-                          issue.resolved = !i.resolved;
-                          issue.resolution = reason || "";
-                          change(next);
-                        }}
-                      >
-                        {i.resolved ? "Reopen issue" : "Resolve with a note"}
-                      </button>
-                    </div>
-                  ))}
                   <button
                     className="primary"
                     disabled={

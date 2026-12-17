@@ -1,6 +1,7 @@
 import { BuildingModel, ModelSchema, validateModel } from "./model";
 import { Database, uid, now, audit } from "./db";
 import { HttpError } from "./access";
+import { modelFindings } from "./model-findings";
 import { modelTrusses } from "./trusses";
 import { currentModelSnapshot } from "./model-snapshot";
 export async function saveRevision(
@@ -16,7 +17,7 @@ export async function saveRevision(
     reviewed &&
     (modelTrusses(model).warnings.length > 0 ||
       validateModel(model).some((i) => i.severity === "error") ||
-      model.issues.some((i) => !i.resolved) ||
+      modelFindings(model).actions.length > 0 ||
       model.calibrations.some((c) => !c.confirmed))
   )
     throw new HttpError(

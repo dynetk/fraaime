@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  alternativeOpeningHost,
+  fitsOpening,
+  snapWallJunction,
+} from "./automatic-geometry";
+import { refreshFindings } from "./model-findings";
+import {
   ModelSchema,
   minimumWallTop,
   type BuildingModel,
@@ -348,7 +354,9 @@ export function compileShellDetail(
           baseDraft.sheets.find((s) => s.page === e.page)?.sheet ??
           `PDF ${e.page}`,
       }));
-  let serial = 0;
+  let serial = m.issues.filter((i) =>
+    i.id.startsWith(`${openingStage ? "opening" : "detail"}-review-`),
+  ).length;
   const issue = (
     message: string,
     elementId: string | null = null,
@@ -371,7 +379,7 @@ export function compileShellDetail(
       raw: JSON.stringify(raw),
       evidence: ev(raw.evidence ?? []),
     });
-    issue(`${raw.label ?? raw.id}: ${reason}`, null, "error");
+    issue(`${raw.label ?? raw.id}: ${reason}`, id(raw.id), "error");
   };
   const dim = (d: z.infer<typeof dimension>) =>
     d.valueMm !== null && ev(d.evidence).length ? d.valueMm : null;
@@ -427,6 +435,10 @@ export function compileShellDetail(
     m.openings = m.openings.filter((o) => o.wallId !== wall.id);
     m.walls = m.walls.filter((w) => w.id !== wall.id);
     issue(`${wall.label}: source-backed wall correction — ${removal.reason}`);
+    m.issues[m.issues.length - 1].finding = {
+      kind: "information",
+      code: "applied-wall-correction",
+    };
   }
   const partitionWalls = new Map<string, BuildingModel["walls"]>();
   for (const p of draft.partitions) {
@@ -475,8 +487,8 @@ export function compileShellDetail(
         }
       return best;
     };
-    const a = snap(t(p.start)),
-      b = snap(t(p.end));
+    const a = snapWallJunction(snap(t(p.start)), m, l.id) as P,
+      b = snapWallJunction(snap(t(p.end)), m, l.id) as P;
     if (distance(a, b) < 100 || !segmentInFloor(a, b, l.outline, l.voids)) {
       reject(
         p,
@@ -709,7 +721,7 @@ export function compileShellDetail(
     const candidates =
       partitionWalls.get(o.wallId) ??
       m.walls.filter((w) => w.id === id(o.wallId) || w.id === o.wallId);
-    const w =
+    let w =
       candidates.find((w) => {
         const t = transforms.get(w.levelId);
         if (!t || width === null) return false;
@@ -722,6 +734,41 @@ export function compileShellDetail(
           offset + width <= distance(w.start, w.end) + 25
         );
       }) ?? candidates[0];
+    const originalHost = w;
+    const sourcePage = baseDraft.levels.find(
+      (l) => l.id === w?.levelId,
+    )?.planPage;
+    const transform = w ? transforms.get(w.levelId) : undefined;
+    if (
+      w &&
+      transform &&
+      sourcePage &&
+      width !== null &&
+      height !== null &&
+      sill !== null &&
+      ev(o.evidence).some((e) => e.page === sourcePage) &&
+      !fitsOpening(
+        m,
+        w,
+        transform(o.center),
+        width,
+        height,
+        sill,
+        replacement?.id,
+      )
+    ) {
+      w =
+        alternativeOpeningHost(
+          m,
+          w,
+          transform(o.center),
+          width,
+          height,
+          sill,
+          sourcePage,
+          replacement?.id,
+        ) ?? w;
+    }
     const t = w ? transforms.get(w.levelId) : undefined;
     const evidence = ev([
       ...o.evidence,
@@ -799,6 +846,30 @@ export function compileShellDetail(
           (x.id === replacement?.id || x.id === id(o.id))
         ),
     );
+    for (const finding of m.issues) {
+      if (
+        finding.elementId === id(o.id) &&
+        finding.severity === "error" &&
+        /Opening is off its wall|Opening has no supported wall/.test(
+          finding.message,
+        )
+      )
+        finding.finding = {
+          kind: "superseded",
+          code: "opening-fit",
+          supersededBy: replacement?.id ?? id(o.id),
+        };
+    }
+    if (originalHost && originalHost.id !== w.id) {
+      issue(
+        `${o.tag}: automatically matched to ${w.label} using source location, orientation and fit.`,
+        replacement?.id ?? id(o.id),
+      );
+      m.issues[m.issues.length - 1].finding = {
+        kind: "information",
+        code: "automatic-host-repair",
+      };
+    }
     m.openings.push({
       id: replacement?.id ?? id(o.id),
       label: o.label,
@@ -1002,21 +1073,8 @@ export function compileShellDetail(
   }
   if (openingStage) {
     for (const i of draft.issues) issue(i.message);
-    const missing: string[] = [];
-    for (const s of m.scheduleEntries ?? []) {
-      const expected = s.quantity ?? (s.tagRole === "instance" ? 1 : null);
-      const actual = m.openings.filter(
-        (o) => o.kind === s.kind && o.tag === s.tag,
-      ).length;
-      if (expected !== null && actual < expected)
-        missing.push(`${s.tag}: ${actual}/${expected}`);
-    }
-    issue(
-      `Current opening reconciliation: ${m.openings.filter((o) => o.kind === "door").length} doors and ${m.openings.filter((o) => o.kind === "window").length} windows placed. ${missing.length ? "Unplaced schedule instances: " + missing.join(", ") : "No missing instances in schedule rows with known quantities."} Placement, operation and threshold review is still required.`,
-      null,
-      missing.length ? "error" : "warning",
-    );
-    return ModelSchema.parse(m);
+    // A stored count goes stale after manual edits and focused repairs.
+    return refreshFindings(ModelSchema.parse(m));
   }
   // Room zones are source-backed candidates. Confirmation belongs to the reviewer;
   // existing zones (especially manual layouts) are never overwritten on a rerun.
@@ -1109,5 +1167,5 @@ export function compileShellDetail(
     null,
     coverage < 0.95 ? "error" : "warning",
   );
-  return ModelSchema.parse(m);
+  return refreshFindings(ModelSchema.parse(m));
 }

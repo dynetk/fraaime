@@ -114,7 +114,12 @@ export function zoneFitsFloor(z: Zone, level: BuildingModel["levels"][number]) {
 }
 /** A zone is one physical assembly. Shared floor/ceiling is never generated twice. */
 export function generateTrusses(z: Zone): Member[] {
-  if (z.kind === "slab-on-grade" || !z.confirmed || z.heightUnresolved)
+  if (
+    z.kind === "slab-on-grade" ||
+    !z.confirmed ||
+    z.heightUnresolved ||
+    z.ceilingHeight <= 0
+  )
     return [];
   if (z.members) return z.members;
   const alongX =
@@ -344,7 +349,7 @@ export function modelTrusses(model: BuildingModel) {
       continue;
     }
     if (z.kind === "slab-on-grade") continue;
-    if (z.heightUnresolved) {
+    if (z.heightUnresolved || z.ceilingHeight <= 0) {
       warnings.push(
         `${z.label}: ceiling height required. Review the local floor datum and enter a source-backed height.`,
       );

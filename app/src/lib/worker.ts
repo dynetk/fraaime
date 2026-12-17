@@ -1,3 +1,4 @@
+import type { ProcessingTrace } from "./processing-metrics";
 import { required, limit } from "./config";
 import { z } from "zod";
 export const TitleOcrSchema = z.object({
@@ -95,6 +96,7 @@ export async function worker<T>(
 export async function pageEvidence(
   planId: string,
   page: number,
+  trace?: ProcessingTrace,
 ): Promise<PageEvidence> {
   const { database } = await import("./db");
   const { readArtifact, writeArtifact } = await import("./storage");
@@ -104,12 +106,16 @@ export async function pageEvidence(
     [planId, page],
   );
   if (old.rows[0]) {
-    const cached = (await readArtifact(
-      old.rows[0].data.storageKey,
-    )) as PageEvidence;
+    const read = () => readArtifact(old.rows[0].data.storageKey);
+    const cached = (await (trace
+      ? trace.measure("artifact_retrieval", read, page)
+      : read())) as PageEvidence;
     if (cached.evidenceVersion === 2) return cached;
   }
-  const data = await worker<PageEvidence>("/page", planId, page),
+  const render = () => worker<PageEvidence>("/page", planId, page);
+  const data = await (trace
+      ? trace.measure("rendering", render, page)
+      : render()),
     key = `artifacts/${planId}/page-${page}-v2.json`;
   // Recheck deletion before writing an artifact after an expensive render.
   await db.transaction(async (tx) => {
