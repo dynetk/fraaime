@@ -273,7 +273,7 @@ test("room-only durable workflow uses one paid call, retains saved shell, and re
         });
       const b = JSON.parse(init!.body as string);
       assert.equal(b.text.format.name, "room_zones");
-      assert.equal(b.model, "gpt-6.1-sol");
+      assert.equal(b.model, "gpt-6.2-sol");
       calls++;
       const response = {
         id: "room-response",

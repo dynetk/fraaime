@@ -1,11 +1,15 @@
-/** Verified 2026-11-09 against OpenAI's model documentation. */
-export const SOL_MODEL = "gpt-6.1-sol";
+// Joint drawing extraction supports both Sol generations. Other model choices
+// belong to the single-page evaluator and must not change the shell provider.
+export const DEFAULT_SOL_MODEL = "gpt-6.2-sol";
+export const SOL_MODEL =
+  process.env.OPENAI_MODEL === "gpt-6.1-sol" ? "gpt-6.1-sol" : DEFAULT_SOL_MODEL;
 export const SOL_PRICING = { input: 2, output: 10 };
 export const MODEL_PRICING: Record<
   string,
   { input: number; output: number; cached: number }
 > = {
   "gpt-4.1": { input: 2, output: 8, cached: 0.5 },
+  [DEFAULT_SOL_MODEL]: { ...SOL_PRICING, cached: 0.1 },
   "gpt-6.1-sol": { ...SOL_PRICING, cached: 0.1 },
   "gpt-6.1-terra": { input: 1, output: 5, cached: 0.05 },
   "gpt-6-astra": { input: 10, output: 50, cached: 1 },
@@ -13,7 +17,7 @@ export const MODEL_PRICING: Record<
 export function aiSettings(
   env: Record<string, string | undefined> = process.env,
 ) {
-  const model = env.OPENAI_MODEL || SOL_MODEL;
+  const model = env.OPENAI_MODEL || DEFAULT_SOL_MODEL;
   if (!Object.hasOwn(MODEL_PRICING, model))
     throw new Error(
       `Unsupported extraction model: ${model}. Validate its API and pricing before enabling it.`,

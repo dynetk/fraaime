@@ -17,7 +17,7 @@ import {
   PROMPT_VERSION,
   ExtractionFailure,
 } from "../src/lib/extraction";
-import { tokenCost, usageCost, MODEL_PRICING } from "../src/lib/ai-config";
+import { tokenCost, usageCost, MODEL_PRICING, DEFAULT_SOL_MODEL } from "../src/lib/ai-config";
 import { validateModel } from "../src/lib/model";
 import type { PageEvidence } from "../src/lib/worker";
 
@@ -86,7 +86,7 @@ if (
 const variants = requestedModels
   ? availableVariants.filter((v) => requestedModels.includes(v.model))
   : availableVariants.filter((v) =>
-      ["gpt-4.1", "gpt-6.1-sol"].includes(v.model),
+      ["gpt-4.1", DEFAULT_SOL_MODEL].includes(v.model),
     );
 const records: Record<string, any>[] = [];
 let committed = 0;

@@ -1,7 +1,7 @@
 # Evaluate plan extraction before production
 
-Candidate: `gpt-6.1-sol`, `reasoning.effort=medium`, standard processing.
-Verified on 2026-11-09 against [Sol's model page](https://developers.openai.com/api/docs/models/gpt-6.1-sol) and [migration guidance](https://developers.openai.com/api/docs/guides/latest-model).
+Candidate: `gpt-6.2-sol`, `reasoning.effort=medium`, standard processing.
+Sol pricing verified on 2026-12-17 against [Sol's model page](https://developers.openai.com/api/docs/models/gpt-6.2-sol) and [migration guidance](https://developers.openai.com/api/docs/guides/latest-model).
 Input is $2 and output is $10 per million tokens. Output includes reasoning tokens.
 The application charges its budget conservatively at uncached rates and applies the documented long-context surcharge above 272,000 input tokens. Invoice totals may be lower due to cache discounts. No cache-write duration is requested.
 
@@ -44,9 +44,9 @@ npm run evaluate:models -- .local/evaluations/run/prepared.json .local/evaluatio
 npm run evaluate:models -- .local/evaluations/run/prepared.json .local/evaluations/run/results --run --budget=10
 ```
 
-Preparation uses the production PDF worker. The dry run prepares the cost reservations without AI calls. Live mode first checks account access to selected model IDs, then sends identical page evidence and prompts to each selected model. The default pair remains GPT-4.1 and Sol; choose the current comparison explicitly with `--models=gpt-6.1-sol,gpt-6.1-terra,gpt-6-astra`. Each case can optionally specify a `models` array to limit Astra to preselected hard cases. It records input/output/reasoning/cache tokens, elapsed time, conservative budget cost, cache-discounted usage cost, separate schedule dimension and quantity matches, evidence omissions, validation issues and full private model results. The local budget is independent of production's monthly budget.
+Preparation uses the production PDF worker. The dry run prepares the cost reservations without AI calls. Live mode first checks account access to selected model IDs, then sends identical page evidence and prompts to each selected model. The default pair remains GPT-4.1 and Sol; choose the current comparison explicitly with `--models=gpt-6.2-sol,gpt-6.1-terra,gpt-6-astra`. Each case can optionally specify a `models` array to limit Astra to preselected hard cases. It records input/output/reasoning/cache tokens, elapsed time, conservative budget cost, cache-discounted usage cost, separate schedule dimension and quantity matches, evidence omissions, validation issues and full private model results. The local budget is independent of production's monthly budget.
 
-For a deliberately scoped diagnostic, `--models=gpt-6.1-sol` selects only Sol; use a separate output directory and subtract all earlier spending/reservations from the overall test budget. Incomplete Responses now retain reported token usage for cost accounting; transport failures without usage retain their reservation.
+For a deliberately scoped diagnostic, `--models=gpt-6.2-sol` selects only Sol; use a separate output directory and subtract all earlier spending/reservations from the overall test budget. Incomplete Responses now retain reported token usage for cost accounting; transport failures without usage retain their reservation.
 
 The runner writes a checkpoint **before** each paid request. Rerunning the same output directory skips completed, failed and uncertain attempts; it never silently retries a possible charge. Changed evidence, annotations or model configuration requires a new results directory. Review uncertainty and spending before deliberately starting a new attempt. An exclusive `.running` lock prevents simultaneous writers. After a hard interruption, confirm the old process has stopped before removing a stale lock; preserve all request checkpoints.
 
@@ -61,7 +61,7 @@ The runner writes a checkpoint **before** each paid request. Rerunning the same 
 After these checks pass, update the web project's environment **together** and redeploy the reviewed candidate code:
 
 ```dotenv
-OPENAI_MODEL=gpt-6.1-sol
+OPENAI_MODEL=gpt-6.2-sol
 OPENAI_REASONING_EFFORT=medium
 OPENAI_INPUT_USD_PER_MILLION=2
 OPENAI_OUTPUT_USD_PER_MILLION=10
@@ -81,11 +81,11 @@ Verified standard token rates per million (2026-11-09):
 
 | Model | Input | Cached input | Output |
 |---|---:|---:|---:|
-| gpt-6.1-sol | $2 | $0.10 | $10 |
+| gpt-6.2-sol | $2 | $0.10 | $10 |
 | gpt-6.1-terra | $1 | $0.05 | $5 |
 | gpt-6-astra | $10 | $1 | $50 |
 
-Sources: [Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra), [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra).
+Sources: [Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra), [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra).
 
 Use medium reasoning, standard service tier, the same 24,000 output-token cap, identical prepared evidence, and no prior context for this comparison. Record which cases Astra sees before starting. Report the shared hard-case subset separately; do not compare its smaller denominator directly with the whole Sol/Terra suite. Record failure rate and missing geometry alongside factual accuracy. An unavailable or missing answer counts as not matched, not as an excluded sample. Observed cost for selected pages is not a full-PDF quote.
 
@@ -93,7 +93,7 @@ The provider parses the raw Responses result only after recording its status and
 
 ## Experimental cross-sheet shell (off by default)
 
-`FRAAIME_SHELL_FUSION=1` opts a **new** extraction job into joint interpretation of 2–8 selected sheets. Leave it unset or `0` in production until the geometry review passes. This path explicitly uses `gpt-6.1-sol`, medium reasoning, standard service tier, and the verified Sol rates; it does not inherit another `OPENAI_MODEL` selection. Existing job checkpoints pin their processing mode on retry.
+`FRAAIME_SHELL_FUSION=1` opts a **new** extraction job into joint interpretation of 2–8 selected sheets. Leave it unset or `0` in production until the geometry review passes. This path explicitly uses `gpt-6.2-sol`, medium reasoning, standard service tier, and the verified Sol rates; it does not inherit another `OPENAI_MODEL` selection. Existing job checkpoints pin their processing mode on retry.
 
 Select every enclosed floor plan plus relevant sections/elevations, then roof plans and schedules within the 24-sheet limit. Sheet selection is still human assisted. Each sheet can carry multiple drawing roles. The worker normalizes and caches each sheet separately before the joint call; large image payloads stay in private artifact storage rather than workflow history. Storage accepts legacy and versioned page artifact keys.
 

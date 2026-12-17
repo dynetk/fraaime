@@ -75,7 +75,7 @@ test("private evaluation resumes without repeated charges and reserves earlier u
     assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 2);
     await run("1");
     assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 2);
-    const savedFile = path.join(out, "sample-gpt-6.1-sol.json");
+    const savedFile = path.join(out, "sample-gpt-6.2-sol.json");
     const saved = JSON.parse(await readFile(savedFile, "utf8"));
     delete saved.costUpperBoundUsd;
     saved.reservedUsd = 0.8;

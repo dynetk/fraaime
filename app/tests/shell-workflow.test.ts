@@ -171,7 +171,7 @@ test("joint workflow checkpoints once, preserves multi-sheet evidence and human 
         "shell_openings",
         "room_zones",
       ].includes(request.text.format.name);
-      assert.equal(request.model, "gpt-6.1-sol");
+      assert.equal(request.model, "gpt-6.2-sol");
       assert.equal(request.reasoning.effort, "medium");
       if (isDetail)
         assert.match(request.input[0].content[0].text, /BASE MODEL/);

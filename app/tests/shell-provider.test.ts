@@ -35,7 +35,7 @@ test("joint request sends all sheets to Sol medium and retains billable usage on
   globalThis.fetch = async (_url, init) => {
     calls++;
     const b = JSON.parse(init!.body as string);
-    assert.equal(b.model, "gpt-6.1-sol");
+    assert.equal(b.model, "gpt-6.2-sol");
     assert.equal(b.reasoning.effort, "medium");
     assert.equal(b.store, false);
     assert.equal(b.stream, true);

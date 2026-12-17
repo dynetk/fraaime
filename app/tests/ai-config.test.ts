@@ -1,19 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aiSettings, SOL_PRICING, tokenCost } from "../src/lib/ai-config";
+import { aiSettings, SOL_PRICING, tokenCost, usageCost } from "../src/lib/ai-config";
 import { openAIProvider, ExtractionFailure } from "../src/lib/extraction";
 import { exampleModel } from "../src/lib/model";
 
 test("Sol uses medium reasoning and GPT-4.1 baseline omits unsupported reasoning", () => {
   assert.deepEqual(aiSettings({}).reasoning, { effort: "medium" });
-  assert.equal(aiSettings({}).model, "gpt-6.1-sol");
+  assert.equal(aiSettings({}).model, "gpt-6.2-sol");
+  assert.equal(aiSettings({ OPENAI_MODEL: "gpt-6.1-sol" }).model, "gpt-6.1-sol");
   assert.equal(aiSettings({ OPENAI_MODEL: "gpt-4.1" }).reasoning, undefined);
   assert.throws(() => aiSettings({ OPENAI_REASONING_EFFORT: "none" }));
   assert.throws(() => aiSettings({ OPENAI_MODEL: "unverified-model" }));
 });
 test("spend counts total output once and includes Sol long-context surcharges", () => {
-  assert.equal(tokenCost(100000, 20000, SOL_PRICING, "gpt-6.1-sol"), 0.4);
-  assert.equal(tokenCost(300000, 20000, SOL_PRICING, "gpt-6.1-sol"), 1.5);
+  assert.equal(usageCost(100000, 10000, 50000, "gpt-6.2-sol"), 0.205);
+  assert.equal(tokenCost(100000, 20000, SOL_PRICING, "gpt-6.2-sol"), 0.4);
+  assert.equal(tokenCost(300000, 20000, SOL_PRICING, "gpt-6.2-sol"), 1.5);
   assert.equal(
     tokenCost(300000, 20000, { input: 2, output: 8 }, "gpt-4.1"),
     0.76,
@@ -24,7 +26,7 @@ test("actual SDK request preserves images/schema and requests standard Sol with 
     originalFetch = globalThis.fetch;
   let body: Record<string, any> = {};
   process.env.OPENAI_API_KEY = "sk-test-only";
-  process.env.OPENAI_MODEL = "gpt-6.1-sol";
+  process.env.OPENAI_MODEL = "gpt-6.2-sol";
   process.env.OPENAI_REASONING_EFFORT = "medium";
   globalThis.fetch = async (_input, init) => {
     body = JSON.parse(init!.body as string);
@@ -34,7 +36,7 @@ test("actual SDK request preserves images/schema and requests standard Sol with 
         object: "response",
         created_at: 0,
         status: "completed",
-        model: "gpt-6.1-sol",
+        model: "gpt-6.2-sol",
         output: [
           {
             type: "message",
@@ -80,6 +82,7 @@ test("actual SDK request preserves images/schema and requests standard Sol with 
       "test",
       "",
     );
+    assert.equal(body.model, "gpt-6.2-sol");
     assert.deepEqual(body.reasoning, { effort: "medium" });
     assert.equal(body.service_tier, "default");
     assert.equal(body.max_output_tokens, 24000);
@@ -115,7 +118,7 @@ test("actual SDK request preserves images/schema and requests standard Sol with 
           object: "response",
           created_at: 0,
           status: "completed",
-          model: "gpt-6.1-sol",
+          model: "gpt-6.2-sol",
           output: [
             {
               type: "message",
@@ -168,7 +171,7 @@ test("actual SDK request preserves images/schema and requests standard Sol with 
           created_at: 0,
           status: "incomplete",
           incomplete_details: { reason: "max_output_tokens" },
-          model: "gpt-6.1-sol",
+          model: "gpt-6.2-sol",
           output: [],
           usage: {
             input_tokens: 1000,

@@ -206,7 +206,7 @@ test("manual resume reuses completed stages, keeps costs and human edits, and bi
       calls++;
       assert.equal(b.text.format.name, "shell_openings");
       assert.equal(b.max_output_tokens, 48000);
-      assert.equal(b.model, "gpt-6.1-sol");
+      assert.equal(b.model, "gpt-6.2-sol");
       assert.equal(b.reasoning.effort, "medium");
       const response = {
         id: "completed-response",

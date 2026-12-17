@@ -47,7 +47,7 @@ Enter secrets in Vercel Settings → Environment Variables as Secret/Sensitive v
 | `PDF_WORKER_TOKEN` | Both | The same new strong random secret; different from local development |
 | `PORT` | Worker | `8000` |
 | `OPENAI_API_KEY` | Web | Project-scoped OpenAI key |
-| `OPENAI_MODEL` | Web | Candidate: `gpt-6.1-sol`; promote only after private evaluation |
+| `OPENAI_MODEL` | Web | Candidate: `gpt-6.2-sol`; promote only after private evaluation |
 | `OPENAI_REASONING_EFFORT` | Web | `medium` |
 | `OPENAI_INPUT_USD_PER_MILLION` | Web | `2`, Sol standard input price verified 2026-11-09 |
 | `OPENAI_OUTPUT_USD_PER_MILLION` | Web | `10`, includes reasoning tokens; verified 2026-11-09 |
