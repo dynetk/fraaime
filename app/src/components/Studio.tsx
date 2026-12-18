@@ -1,13 +1,16 @@
 "use client";
-import { useCallback, useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useDialog } from "./useDialog";
 import ModelFindings from "./ModelFindings";
 import { modelFindings, recordReview } from "@/lib/model-findings";
 import Brand from "./Brand";
+import ImportProgress from "./ImportProgress";
 import PlanProcessing from "./PlanProcessing";
 import {
   processingAttempts,
+  completedDraft,
+  isProcessing,
   type ProcessingJob as Job,
 } from "@/lib/processing-jobs";
 import EstimatePanel from "./EstimatePanel";
@@ -55,9 +58,11 @@ async function api<T = any>(
   url: string,
   method = "GET",
   data?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch("/api/" + url, {
     method,
+    signal,
     headers: data ? { "Content-Type": "application/json" } : undefined,
     body: data ? JSON.stringify(data) : undefined,
   });
@@ -79,6 +84,7 @@ type Detail = {
   revisions: {
     id: string;
     kind: string;
+    job_id?: string | null;
     reviewed: boolean;
     created_at: string;
   }[];
@@ -153,8 +159,53 @@ export default function Studio() {
     ]),
   );
   const loadProjects = async () => setProjects(await api("projects"));
+  const [offline, setOffline] = useState(false);
+  const [checkedAt, setCheckedAt] = useState(0);
+  const [pending, setPending] = useState<string | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [loadingFailed, setLoadingFailed] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const known = useRef(new Set<string>());
+  const requests = useRef(0);
+  const editorVersion = useRef(0);
+  const currentProject = useRef("");
   const refresh = useCallback(async () => {
-    if (projectId) setDetail(await api("projects/" + projectId));
+    if (!projectId || currentProject.current !== projectId) return;
+    const n = ++requests.current;
+    try {
+      const d = await api<Detail>(
+        "projects/" + projectId,
+        "GET",
+        undefined,
+        AbortSignal.timeout(20000),
+      );
+      if (n !== requests.current || currentProject.current !== projectId)
+        return;
+      setDetail(d);
+      setCheckedAt(Date.now());
+      setOffline(false);
+      // A first successful job can create the project's initial edit token
+      // while a user is drawing on an empty canvas. Keep those edits saveable.
+      if (
+        d.project.head_id &&
+        d.revisions.some(
+          (r) =>
+            r.id === d.project.head_id &&
+            r.kind === "ai" &&
+            !known.current.has(r.id),
+        )
+      )
+        setBaseId((previous) => previous ?? d.project.head_id);
+      const candidate = completedDraft(d.revisions, d.jobs, known.current);
+      if (candidate) {
+        known.current.add(candidate);
+        setLoadingFailed(false);
+        setPending(candidate);
+      }
+    } catch {
+      if (n === requests.current && currentProject.current === projectId)
+        setOffline(true);
+    }
   }, [projectId]);
   useEffect(() => {
     api("session")
@@ -166,45 +217,161 @@ export default function Studio() {
   }, []);
   useEffect(() => {
     if (!projectId) return;
-    let alive = true;
-    const refresh = () =>
-      api<Detail>("projects/" + projectId)
-        .then((d) => {
-          if (alive) setDetail(d);
-        })
-        .catch((e) => {
-          if (alive) setError(e.message);
-        });
-    refresh();
-    const timer = setInterval(refresh, 4000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      await refresh();
+      if (!stopped) timer = setTimeout(poll, 4000);
     };
-  }, [projectId]);
-  const loadModel = async (id: string, revision?: string) => {
-    const r = await api(
-      `projects/${id}/model${revision ? "?revision=" + revision : ""}`,
-    );
-    setModel(r?.model ?? blankModel());
-    setViewedRevision(r?.id ?? null);
-    setPast([]);
-    setFuture([]);
-    setDirty(false);
-    setSelected(null);
-    setLevelId("");
-  };
+    const resume = () => {
+      if (!document.hidden) void refresh();
+    };
+    timer = setTimeout(poll, 4000);
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [projectId, refresh]);
+
+  const showModel = useCallback(
+    (r: { model: BuildingModel; id: string } | null, head: string | null) => {
+      editorVersion.current++;
+      setModel(r?.model ?? blankModel());
+      setViewedRevision(r?.id ?? null);
+      setBaseId(head);
+      setPast([]);
+      setFuture([]);
+      setDirty(false);
+      setSelected(null);
+      setLevelId("");
+      setSource(null);
+      setPending((old) => (old === r?.id ? null : old));
+    },
+    [],
+  );
   const chooseProject = async (id: string) => {
     if (dirty && !(await confirm("Discard unsaved edits?"))) return;
-    setError("");
-    setProjectId(id);
-    setDetail(null);
-    setSource(null);
+    const version = ++editorVersion.current;
     const d = await api<Detail>("projects/" + id);
+    const latest = d.revisions[0]?.id;
+    const r = latest
+      ? await api("projects/" + id + "/model?revision=" + latest)
+      : null;
+    if (version !== editorVersion.current) return;
+    requests.current++;
+    currentProject.current = id;
+    known.current = new Set(d.revisions.map((r) => r.id));
+    setOffline(false);
+    setCheckedAt(Date.now());
+    setPending(null);
+    setPinned(false);
+    setLoadingFailed(false);
+    setProjectId(id);
     setDetail(d);
-    setBaseId(d.project.head_id);
-    await loadModel(id);
+    setTab("model");
+    setError("");
+    showModel(r, d.project.head_id);
   };
+
+  const protectedView = dirty
+    ? "Your unsaved changes are still open. Save them before switching."
+    : pinned
+      ? "You’re viewing a selected revision."
+      : source || dialog || !["model", "sheets"].includes(tab)
+        ? "Your current view is still open."
+        : "";
+  const head = detail?.project.head_id ?? null;
+  const latestId = detail?.revisions[0]?.id;
+  const switchRevision = async (id: string) => {
+    if (
+      dirty &&
+      !(await confirm("Discard unsaved edits and open the selected revision?"))
+    )
+      return;
+    const version = ++editorVersion.current;
+    const r = await api("projects/" + projectId + "/model?revision=" + id);
+    if (version !== editorVersion.current) return;
+    if (!r?.model) throw new Error("This revision is unavailable.");
+    setPinned(id !== latestId);
+    showModel(r, head);
+    setTab("model");
+  };
+  useEffect(() => {
+    if (
+      !pending ||
+      busy ||
+      protectedView ||
+      loadingFailed ||
+      pending !== latestId
+    )
+      return;
+    const version = editorVersion.current;
+    let active = true;
+    const controller = new AbortController();
+    api(
+      "projects/" + projectId + "/model?revision=" + pending,
+      "GET",
+      undefined,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+    )
+      .then((r) => {
+        if (!active || version !== editorVersion.current) return;
+        if (r?.id !== pending || !r.model)
+          throw new Error("Draft is unavailable");
+        showModel(r, head);
+        setTab("model");
+        setNotice(
+          "3D draft ready · Open Review to check framing and estimate details.",
+        );
+        requestAnimationFrame(() =>
+          document.querySelector(".notice")?.scrollIntoView({ block: "start" }),
+        );
+      })
+      .catch(() => {
+        if (active) setLoadingFailed(true);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    pending,
+    busy,
+    protectedView,
+    loadingFailed,
+    projectId,
+    head,
+    latestId,
+    showModel,
+  ]);
+  const processing = detail?.jobs.some(isProcessing);
+  const showProgress = async () => {
+    await refresh();
+    requestAnimationFrame(() =>
+      document
+        .querySelector(".import-progress")
+        ?.scrollIntoView({ block: "start" }),
+    );
+  };
+  const title = processing
+    ? "Processing plans"
+    : pending || notice.startsWith("3D draft ready")
+      ? "3D draft ready"
+      : detail?.jobs[0]?.state === "needs_selection"
+        ? "Choose sheets"
+        : "";
+  useEffect(() => {
+    if (!title) return;
+    const old = document.title;
+    document.title = title + " · Fraaime";
+    return () => {
+      document.title = old;
+    };
+  }, [title]);
   const change = useCallback(
     (next: BuildingModel) => {
       const parsed = ModelSchema.safeParse(next);
@@ -220,6 +387,7 @@ export default function Studio() {
         );
         return;
       }
+      editorVersion.current++;
       setPast((p) => [...p.slice(-49), model]);
       setFuture([]);
       setModel(parsed.data);
@@ -230,6 +398,7 @@ export default function Studio() {
   );
   const undo = () => {
     if (!past.length) return;
+    editorVersion.current++;
     setFuture((f) => [model, ...f]);
     setModel(past[past.length - 1]);
     setPast((p) => p.slice(0, -1));
@@ -237,6 +406,7 @@ export default function Studio() {
   };
   const redo = () => {
     if (!future.length) return;
+    editorVersion.current++;
     setPast((p) => [...p, model]);
     setModel(future[0]);
     setFuture((f) => f.slice(1));
@@ -295,6 +465,7 @@ export default function Studio() {
   };
   const save = async (review = false) =>
     run(async () => {
+      const version = ++editorVersion.current;
       const snapshot = currentModelSnapshot(model);
       const r = await api(
         `projects/${projectId}/${review ? "review" : "model"}`,
@@ -304,7 +475,8 @@ export default function Studio() {
       setModel((current) => (current === model ? snapshot : current));
       setBaseId(r.id);
       setViewedRevision(r.id);
-      setDirty(false);
+      if (version === editorVersion.current) setDirty(false);
+      setPinned(false);
       setNotice(
         review
           ? "Model marked reviewed. This is not engineering approval."
@@ -314,33 +486,43 @@ export default function Studio() {
     });
   const upload = async (file: File) =>
     run(async () => {
-      setNotice("Registering upload…");
-      const p = await api("uploads", "POST", {
-        projectId,
-        filename: file.name,
-        size: file.size,
-      });
-      if (p.local) {
-        const r = await fetch(`/api/plans/${p.planId}/local`, {
-          method: "PUT",
-          body: file,
-          headers: { "Content-Type": "application/pdf" },
+      try {
+        setUploadProgress(0);
+        setNotice("Registering upload…");
+        const p = await api("uploads", "POST", {
+          projectId,
+          filename: file.name,
+          size: file.size,
         });
-        if (!r.ok) throw new Error((await r.json()).error);
-      } else {
-        const { upload } = await import("@vercel/blob/client");
-        await upload(p.key, file, {
-          access: "private",
-          handleUploadUrl: "/api/blob-upload",
-          multipart: true,
-          onUploadProgress: ({ percentage }) =>
-            setNotice(`Uploading ${Math.round(percentage)}%…`),
-        });
+        if (p.local) {
+          setNotice("Uploading PDF…");
+          const r = await fetch(`/api/plans/${p.planId}/local`, {
+            method: "PUT",
+            body: file,
+            headers: { "Content-Type": "application/pdf" },
+          });
+          if (!r.ok) throw new Error((await r.json()).error);
+        } else {
+          const { upload } = await import("@vercel/blob/client");
+          await upload(p.key, file, {
+            access: "private",
+            handleUploadUrl: "/api/blob-upload",
+            multipart: true,
+            onUploadProgress: ({ percentage }) => {
+              setUploadProgress(percentage);
+              setNotice(`Uploading ${Math.round(percentage)}%…`);
+            },
+          });
+        }
+        setUploadProgress(100);
+        setNotice("Upload stored. Starting sheet indexing…");
+        await api(`plans/${p.planId}/complete`, "POST", {});
+        await showProgress();
+        setTab("sheets");
+      } finally {
+        setNotice("");
+        setUploadProgress(null);
       }
-      setNotice("Upload stored. Indexing source sheets…");
-      await api(`plans/${p.planId}/complete`, "POST", {});
-      await refresh();
-      setTab("sheets");
     });
   const add = (kind: string) => {
     const l = model.levels.find((l) => l.id === levelId) || model.levels[0];
@@ -460,6 +642,7 @@ export default function Studio() {
           {projects.map((p) => (
             <button
               key={p.id}
+              disabled={busy}
               className={"project-link " + (projectId === p.id ? "active" : "")}
               onClick={() => run(() => chooseProject(p.id))}
             >
@@ -510,6 +693,13 @@ export default function Studio() {
           {notice && (
             <div className="notice" role="status">
               {notice}
+              {uploadProgress !== null && (
+                <progress
+                  aria-label="PDF upload"
+                  max="100"
+                  value={uploadProgress || undefined}
+                />
+              )}
             </div>
           )}
           {!projectId ? (
@@ -580,6 +770,35 @@ export default function Studio() {
                   </button>
                 </div>
               </section>
+              {detail && uploadProgress === null && (
+                <ImportProgress
+                  jobs={detail.jobs}
+                  plans={detail.plans}
+                  offline={offline}
+                  checkedAt={checkedAt}
+                  pending={pending}
+                  protectedView={
+                    protectedView ||
+                    (pending !== latestId
+                      ? "A newer revision is also available."
+                      : "")
+                  }
+                  loadingFailed={loadingFailed}
+                  busy={busy}
+                  openDraft={() =>
+                    pending && run(() => switchRevision(pending))
+                  }
+                  onRetry={refresh}
+                  onSheets={(id) => {
+                    setTab("sheets");
+                    requestAnimationFrame(() =>
+                      document
+                        .getElementById("plan-" + id)
+                        ?.scrollIntoView({ block: "start" }),
+                    );
+                  }}
+                />
+              )}
               <div className="tabs">
                 {(
                   [
@@ -641,7 +860,7 @@ export default function Studio() {
                 <>
                   <p className="fineprint">
                     Automatically modeled · {reviewSummary.actions.length}{" "}
-                    review tasks · {reviewSummary.assumptions.length} shared
+                    review groups · {reviewSummary.assumptions.length} shared
                     assumptions.{" "}
                     <button onClick={() => setTab("review")}>
                       View model completeness
@@ -1357,7 +1576,11 @@ export default function Studio() {
                   </p>
                   {!detail?.plans.length && <p>No PDF uploaded yet.</p>}
                   {detail?.plans.map((plan) => (
-                    <article className="plan" key={plan.id}>
+                    <article
+                      className="plan"
+                      key={plan.id}
+                      id={"plan-" + plan.id}
+                    >
                       <div className="plan-title">
                         <h3>{plan.filename}</h3>
                         <a
@@ -1378,7 +1601,7 @@ export default function Studio() {
                             await api(`jobs/${job.id}/run`, "POST", {
                               pages: selections[plan.id] ?? job.pages,
                             });
-                            await refresh();
+                            await showProgress();
                           })
                         }
                         onNew={async (job) => {
@@ -1391,13 +1614,13 @@ export default function Studio() {
                               await api(`jobs/${job.id}/new`, "POST", {
                                 pages: selections[plan.id] ?? job.pages,
                               });
-                              await refresh();
+                              await showProgress();
                             });
                         }}
                         onCancel={(job) =>
                           run(async () => {
                             await api(`jobs/${job.id}/cancel`, "POST", {});
-                            await refresh();
+                            await showProgress();
                           })
                         }
                       />
@@ -1420,10 +1643,8 @@ export default function Studio() {
                                   revisionId: viewedRevision,
                                   pages: selections[plan.id] ?? [],
                                 });
-                                setNotice(
-                                  "Room extraction started on this saved model. Walls, openings and roofs are preserved. A separate draft will appear in Model revisions.",
-                                );
-                                await refresh();
+
+                                await showProgress();
                               })
                             }
                           >
@@ -1846,7 +2067,35 @@ export default function Studio() {
                     visual details open. Remaining geometry problems are listed
                     below. Human review is recorded separately.
                   </p>
-                  <h3>Drawing scales</h3>
+                  <ModelFindings
+                    model={model}
+                    review={reviewSummary}
+                    onChange={change}
+                    onError={setError}
+                    onSchedule={() => setTab("schedule")}
+                    onReopen={(index) => {
+                      const next = structuredClone(model);
+                      const issue = next.issues[index];
+                      if (issue) {
+                        issue.resolved = false;
+                        issue.resolution = "";
+                        change(next);
+                      }
+                    }}
+                    onInspect={(id) => {
+                      setFraming(true);
+                      setSelected(id);
+                      setTab("model");
+                    }}
+                    onResolve={(key, ids, reason) => {
+                      change(recordReview(model, key, ids, reason));
+                    }}
+                  />
+                  <h3>
+                    Drawing scales ·{" "}
+                    {model.calibrations.filter((c) => !c.confirmed).length} to
+                    verify
+                  </h3>
                   {!model.calibrations.length && (
                     <p className="fineprint">
                       No extracted calibrations. Manually added and imported
@@ -1874,34 +2123,6 @@ export default function Studio() {
                       </label>
                     </div>
                   ))}
-                  <ModelFindings
-                    model={model}
-                    review={reviewSummary}
-                    onChange={change}
-                    onError={setError}
-                    onSchedule={() => setTab("schedule")}
-                    onReopen={(index) => {
-                      const next = structuredClone(model);
-                      const issue = next.issues[index];
-                      if (issue) {
-                        issue.resolved = false;
-                        issue.resolution = "";
-                        change(next);
-                      }
-                    }}
-                    onInspect={(id) => {
-                      setFraming(true);
-                      setSelected(id);
-                      setTab("model");
-                    }}
-                    onResolve={async (key, ids) => {
-                      const reason = await prompt(
-                        "Describe the source check, correction, or accepted limitation. This does not repair geometry.",
-                      );
-                      if (!reason?.trim()) return;
-                      change(recordReview(model, key, ids, reason));
-                    }}
-                  />
                   {!!reviewSummary.observations.length && (
                     <details>
                       <summary>
@@ -1956,14 +2177,11 @@ export default function Studio() {
                   Model revisions{" "}
                   <select
                     value={viewedRevision ?? ""}
-                    onChange={(e) =>
-                      run(async () => {
-                        if (dirty && !(await confirm("Discard unsaved edits?")))
-                          return;
-                        await loadModel(projectId, e.target.value);
-                        setBaseId(detail?.project.head_id ?? null);
-                      })
-                    }
+                    disabled={busy}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      if (id) run(() => switchRevision(id));
+                    }}
                   >
                     <option value="">Choose revision…</option>
                     {detail?.revisions.map((r, i) => (
@@ -2006,6 +2224,9 @@ export default function Studio() {
                     )
                       run(async () => {
                         await api("projects/" + projectId, "DELETE");
+                        currentProject.current = "";
+                        requests.current++;
+                        editorVersion.current++;
                         setProjectId("");
                         setDetail(null);
                         setDirty(false);

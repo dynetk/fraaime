@@ -394,5 +394,105 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
     )
       return task("rough", "Verify rough openings before framing");
   }
-  return { automatic, route };
+  // Route unclassified extraction notes by subject, leaving validation and
+  // unknown sources independent. Never move an error into a shared decision.
+  function related(i: Issue): Task | undefined {
+    if (i.severity === "error") return;
+    const t = i.message;
+    if (isRoom(i)) {
+      const zone = byId.get(i.elementId ?? "");
+      const level = model.levels.find((l) => l.id === zone?.levelId);
+      const scope = level ? "-" + level.id : "";
+      const suffix = level ? " · " + level.label : "";
+      if (/the ceiling height is a graphical estimate\./i.test(t))
+        return task(
+          "estimated-heights" + scope,
+          "Verify estimated ceiling heights against sections" + suffix,
+        );
+      if (
+        /invalid part outline|crosses the floor boundary|overlap|fitted (width|depth)|printed (width|depth)|wall faces? disagree/i.test(
+          t,
+        )
+      )
+        return task(
+          "room-outlines" + scope,
+          "Resolve room outlines and dimension conflicts" + suffix,
+        );
+      if (
+        /partial truss|unsupported|truss (coverage|support)|span ends?/i.test(t)
+      )
+        return task(
+          "supports" + scope,
+          "Check wall support for incomplete truss spans" + suffix,
+        );
+      if (/height|ceiling|\bRCP\b|local datum|underside/i.test(t))
+        return task(
+          "ceiling-source" + scope,
+          "Check missing heights and local ceiling exceptions" + suffix,
+        );
+    }
+    if (/^wall-fit-/.test(i.id))
+      return task(
+        "wall-fits",
+        "Check wall adjustments against printed dimensions",
+      );
+    if (!/^(source-|shell-|opening-review-|detail-review-)/.test(i.id)) return;
+    if (/wall-top profile omitted/i.test(t))
+      return task(
+        "wall-profiles",
+        "Check omitted wall-top profiles against elevations",
+      );
+    if (/skylight|roof[- ]host|framed roof opening|\bSK\.[A-Z]\b/i.test(t))
+      return task(
+        "skylights",
+        "Coordinate skylight cutouts with the roof and ceilings",
+      );
+    if (/threshold\/sill is provisional/i.test(t))
+      return task(
+        "provisional-sills",
+        "Verify provisional sill and threshold heights",
+      );
+    if (
+      /sills? (remain|are|is)|nominal sill|thresholds?|sill heights?/i.test(t)
+    )
+      return task("sills", "Check sill heights and threshold levels");
+    if (/shower enclosure|pool fence|site gate|shower glass/i.test(t))
+      return task(
+        "non-wall",
+        "Check exclusions for gates and glass enclosures",
+      );
+    if (
+      /spot[- ]level|floor datum|site elevations|\bFF \d|\bAFF\b|slab elevation/i.test(
+        t,
+      )
+    )
+      return task("datum", "Reconcile the floor datum and local level changes");
+    if (
+      /schedule|door|window|opening/i.test(t) &&
+      /versus|discrepanc|conflict|differ|\bvs\.? |width is .*elevation/i.test(t)
+    )
+      return task(
+        "schedule-conflicts",
+        "Reconcile dimensions and tags that differ between sheets",
+      );
+    if (
+      /opening centers|centers are approximate|traced (coordinates|geometry)|architectural trace/i.test(
+        t,
+      )
+    )
+      return task(
+        "trace",
+        "Verify traced dimensions and offsets against the plan",
+      );
+    if (/roof|eaves|overhangs?|attic|awning|parapet/i.test(t))
+      return task("roof", "Check roof planes, edges and elevations");
+    if (/walls?|perimeter runs|partition/i.test(t))
+      return task("wall-runs", "Check modeled wall runs and thicknesses");
+    if (/schedule|doors?|windows?|openings?|handing/i.test(t))
+      return task(
+        "opening-source",
+        "Check door and window details against schedules",
+      );
+  }
+  return { automatic, route: (i: Issue) => route(i) ?? related(i) };
 }

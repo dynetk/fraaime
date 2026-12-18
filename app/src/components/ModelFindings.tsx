@@ -1,7 +1,9 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
-  canRecordDecision,
+  decisionNotes,
+  sharedNotes,
+  reviewPriority,
   type modelFindings,
   type FindingGroup,
 } from "@/lib/model-findings";
@@ -27,7 +29,7 @@ export default function ModelFindings({
 }: {
   model: BuildingModel;
   review: ReturnType<typeof modelFindings>;
-  onResolve: (key: string, ids: string[]) => void;
+  onResolve: Resolve;
   onInspect: (id: string) => void;
   onReopen: (index: number) => void;
   onSchedule: () => void;
@@ -51,6 +53,8 @@ export default function ModelFindings({
     ].map((e) => e.id),
   );
 
+  const corrections = actions.filter((g) => reviewPriority(g) === 0);
+  const confirmations = actions.filter((g) => reviewPriority(g) !== 0);
   const notes = actions.reduce((n, g) => n + g.issues.length, 0);
   const renderTask = (group: FindingGroup) => {
     const rooms =
@@ -70,14 +74,13 @@ export default function ModelFindings({
     return (
       <details className="review-task" key={group.key}>
         <summary>
-          {group.issues.some((i) => i.severity === "error") && (
-            <strong>Needs correction · </strong>
-          )}
           {group.title}
           <small>
             {" · "}
             {group.issues.length}{" "}
-            {group.issues.length === 1 ? "record" : "records"}
+            {group.issues.length === 1 ? "check" : "checks"}
+            {reviewPriority(group) === 1 && " · Framing & estimate"}
+            {reviewPriority(group) === 2 && " · Trusses & roof"}
           </small>
         </summary>
         {group.key === "task:wall-openings" && (
@@ -183,59 +186,22 @@ export default function ModelFindings({
           </>
         )}
         {evidence.length > 0 && (
-          <details open={evidence.length === 1 || undefined}>
-            <summary>
-              Supporting checks and source notes ({evidence.length})
-            </summary>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const ids = new FormData(event.currentTarget)
-                  .getAll("note")
-                  .map(String);
-                if (ids.length) onResolve(group.key, ids);
-              }}
-            >
-              {group.issues.length > 1 && (
-                <p className="fineprint">
-                  Select only the notes you have checked and record a decision
-                  for those notes together. Live checks update when the model
-                  changes.
-                </p>
-              )}
-              {evidence.map((i, n) => {
-                const editable = canRecordDecision(model, i);
-                return (
-                  <div className="review-note" key={i.id + "-" + n}>
-                    <label>
-                      {editable && (
-                        <input type="checkbox" name="note" value={i.id} />
-                      )}{" "}
-                      {i.message}
-                    </label>{" "}
-                    {i.elementId && elementIds.has(i.elementId) && (
-                      <button
-                        type="button"
-                        onClick={() => onInspect(i.elementId!)}
-                      >
-                        Inspect element
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-              <button className="review-selected" type="submit">
-                Record decision for selected notes
-              </button>
-            </form>
-          </details>
+          <Evidence
+            key={JSON.stringify(evidence.map((i) => [i.id, i.message]))}
+            model={model}
+            group={group}
+            evidence={evidence}
+            elementIds={elementIds}
+            onInspect={onInspect}
+            onResolve={onResolve}
+          />
         )}
       </details>
     );
   };
   return (
     <>
-      <h3>{actions.length} review tasks</h3>
+      <h3>{actions.length} open review groups</h3>
       <p>
         {coverage.missing} missing scheduled wall openings ·{" "}
         {review.missingRoomHeights} missing room heights ·{" "}
@@ -259,7 +225,31 @@ export default function ModelFindings({
         {notes} supporting checks and notes · {review.observations.length}{" "}
         withheld elements. Automatic checks do not confer engineering approval.
       </p>
-      {actions.map(renderTask)}
+      {corrections.length > 0 && (
+        <>
+          <h3 className="review-band correction">
+            Needs correction · {corrections.length}
+          </h3>
+          <p>
+            Start here. Missing elements and conflicting dimensions can change
+            quantities. Check each against the drawings.
+          </p>
+          {corrections.map(renderTask)}
+        </>
+      )}
+      {confirmations.length > 0 && (
+        <>
+          <h3 className="review-band">
+            Needs confirmation · {confirmations.length}
+          </h3>
+          <p>
+            Framing and estimate checks come first. Expand a group to confirm
+            related notes with a shared source.
+          </p>
+          {confirmations.map(renderTask)}
+        </>
+      )}
+      <h3 className="review-band info">Information</h3>
       {!!review.assumptions.length && (
         <details className="review-task">
           <summary>Modeling assumptions ({review.assumptions.length})</summary>
@@ -287,5 +277,117 @@ export default function ModelFindings({
         ))}
       </details>
     </>
+  );
+}
+
+type Resolve = (key: string, ids: string[], reason: string) => void;
+function Evidence({
+  model,
+  group,
+  evidence,
+  elementIds,
+  onInspect,
+  onResolve,
+}: {
+  model: BuildingModel;
+  group: FindingGroup;
+  evidence: FindingGroup["issues"];
+  elementIds: Set<string>;
+  onInspect: (id: string) => void;
+  onResolve: Resolve;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [note, setNote] = useState("");
+  const eligible = decisionNotes(model, group);
+  const shared = sharedNotes(model, group).filter((i) => evidence.includes(i));
+  const all = [...new Set(shared.map((i) => i.id))];
+  const separate = selected.some((id) => !all.includes(id));
+  const hasCommonSource =
+    /^task:(estimated-heights|provisional-sills|wall-profiles|wall-fits|skylights|datum|trace|rough)/.test(
+      group.key,
+    );
+  return (
+    <div className="review-evidence">
+      {eligible.length > 0 && (
+        <p className="fineprint">
+          {all.length > 1
+            ? "Select only notes verified against the same source."
+            : "Check individual notes against the drawings."}{" "}
+          Confirming notes records your decision. Geometry and truss approvals
+          stay unchanged.
+        </p>
+      )}
+      {hasCommonSource && all.length > 1 && (
+        <button
+          type="button"
+          disabled={separate}
+          onClick={() => setSelected(all)}
+        >
+          Select all {all.length} related warnings
+        </button>
+      )}
+      {selected.length > 0 && (
+        <button type="button" onClick={() => setSelected([])}>
+          Clear selection
+        </button>
+      )}
+      {evidence.map((i, n) => {
+        const checked = selected.includes(i.id);
+        const single = !shared.includes(i);
+        return (
+          <div className="review-note" key={i.id + "-" + n}>
+            <label>
+              {eligible.includes(i) ? (
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={
+                    !checked && selected.length > 0 && (single || separate)
+                  }
+                  onChange={() =>
+                    setSelected(
+                      checked
+                        ? selected.filter((id) => id !== i.id)
+                        : [...selected, i.id],
+                    )
+                  }
+                />
+              ) : (
+                <strong>Model check · </strong>
+              )}{" "}
+              {i.message}
+            </label>{" "}
+            {i.elementId && elementIds.has(i.elementId) && (
+              <button type="button" onClick={() => onInspect(i.elementId!)}>
+                Inspect element
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {selected.length > 0 && (
+        <form
+          className="review-confirm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (note.trim()) onResolve(group.key, selected, note.trim());
+          }}
+        >
+          <label>
+            Source or review decision
+            <input
+              required
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Sheet, detail and what you verified"
+            />
+          </label>
+          <button className="primary" disabled={!note.trim()}>
+            Confirm {selected.length} {selected.length === 1 ? "note" : "notes"}
+          </button>
+          <span className="fineprint">Save changes to keep this decision.</span>
+        </form>
+      )}
+    </div>
   );
 }

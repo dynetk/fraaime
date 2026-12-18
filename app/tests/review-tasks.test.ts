@@ -393,3 +393,74 @@ test("matching tags do not hide changed dimensions and unresolved observations",
   ];
   assert(active(m).includes("observation-obs"));
 });
+
+test("related height warnings share a floor-specific decision, preserving geometry and live checks", () => {
+  const m = room();
+  const zone = m.trussZones![0];
+  m.levels.push({
+    ...m.levels[0],
+    id: "upper",
+    label: "Upper",
+    elevation: 4000,
+  });
+  m.trussZones!.push({ ...zone, id: "second", levelId: "upper" });
+  const estimate = (name: string) =>
+    name +
+    ": the ceiling height is a graphical estimate. Verify the local datum against a dimensioned section.";
+  m.issues = [
+    issue("rooms-p-1", estimate("Bedroom"), "z"),
+    issue("rooms-p-2", estimate("Alcove"), "z"),
+    issue("rooms-p-3", estimate("Bedroom"), "second"),
+    issue(
+      "detail-review-1",
+      "Wall-top profile omitted: needs ordered endpoints and section/elevation evidence.",
+    ),
+    {
+      ...issue("source-stop", "Resolve conflicting dimensions"),
+      severity: "error",
+    },
+  ];
+  const f = modelFindings(m);
+  assert.equal(f.actions[0].issues[0].id, "source-stop");
+  const key = "task:estimated-heights-L";
+  const group = f.actions.find((g) => g.key === key)!;
+  assert.equal(group.issues.length, 2);
+  assert(
+    f.actions.findIndex((g) => g.key === "task:wall-profiles") <
+      f.actions.indexOf(group),
+  );
+  const ids = group.issues.map((i) => i.id);
+  assert.equal(recordReview(m, key, ids, "  "), m);
+  const result = ModelSchema.parse(
+    recordReview(m, key, ids, "Verified against section"),
+  );
+  assert.deepEqual(
+    result.issues.filter((i) => i.resolved).map((i) => i.id),
+    ids,
+  );
+  assert.equal(modelFindings(result).missingRoomHeights, 2);
+  assert.deepEqual(result.trussZones, m.trussZones);
+  assert(active(result).includes("rooms-p-3"));
+  assert(active(result).includes("source-stop"));
+  assert(!m.issues.some((i) => i.resolved));
+});
+test("a bulk decision cannot silence conflicting source dimensions or a live schedule requirement", () => {
+  const m = sample();
+  m.issues = [
+    issue("source-1", "Schedule conflicts with plan"),
+    issue("source-2", "Schedule conflicts with elevation"),
+  ];
+  m.scheduleEntries = [row("X")];
+  const group = modelFindings(m).actions.find(
+    (g) => g.key === "task:schedule-conflicts",
+  )!;
+  assert.equal(group.issues.length, 2);
+  const result = recordReview(
+    m,
+    group.key,
+    group.issues.map((i) => i.id),
+    "Checked",
+  );
+  assert.deepEqual(active(result), active(m));
+  assert(active(result).includes("live-schedule-wall"));
+});

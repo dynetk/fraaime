@@ -309,7 +309,7 @@ export default function EstimatePanel({
                   or scope checks ·{" "}
                 </>
               )}
-              {estimate.unresolvedIssues} review tasks (
+              {estimate.unresolvedIssues} review groups (
               {estimate.reviewEvidence} checks and notes) ·{" "}
               {estimate.missingWallOpenings} missing scheduled wall openings ·{" "}
               {estimate.skylightRows} skylight rows requiring separate

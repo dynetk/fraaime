@@ -162,6 +162,57 @@ export function canRecordDecision(model: BuildingModel, i: Finding) {
   );
 }
 
+export function reviewPriority(group: FindingGroup) {
+  if (
+    group.issues.some((i) => i.severity === "error") ||
+    /^task:(wall-openings|schedule-conflicts|walls-source|room-outlines|level-)/.test(
+      group.key,
+    ) ||
+    group.issues.some((i) =>
+      /differs from printed clear|invalid part outline|crosses the floor boundary/i.test(
+        i.message,
+      ),
+    )
+  )
+    return 0;
+  if (
+    /^task:(wall|rough|opening|uncertain-openings|sills|provisional-sills|corner-glazing|service-walls|datum|trace)/.test(
+      group.key,
+    )
+  )
+    return 1;
+  if (
+    /^task:(room|estimated-heights|ceiling-source|supports|roof|skylights)/.test(
+      group.key,
+    )
+  )
+    return 2;
+  return 3;
+}
+
+export function decisionNotes(model: BuildingModel, group: FindingGroup) {
+  return group.issues.filter(
+    (i) =>
+      canRecordDecision(model, i) &&
+      !group.issues.some(
+        (other) =>
+          other !== i && other.id === i.id && other.message !== i.message,
+      ),
+  );
+}
+
+// Shared confirmations only cover source warnings. Corrective work, live
+// schedule decisions and validation never participate in a select-all.
+export function sharedNotes(model: BuildingModel, group: FindingGroup) {
+  if (reviewPriority(group) === 0) return [];
+  return decisionNotes(model, group).filter(
+    (i) =>
+      i.severity === "warning" &&
+      !i.id.startsWith("live-") &&
+      model.issues.includes(i),
+  );
+}
+
 export function recordReview(
   model: BuildingModel,
   groupKey: string,
@@ -171,16 +222,18 @@ export function recordReview(
   if (!reason.trim()) return model;
   const group = modelFindings(model).actions.find((g) => g.key === groupKey);
   if (!group) return model;
+  const selected = new Set(ids);
+  const eligible =
+    selected.size > 1 ? sharedNotes(model, group) : decisionNotes(model, group);
+  if (
+    !selected.size ||
+    (selected.size > 1 &&
+      group.issues.some((i) => selected.has(i.id) && !eligible.includes(i)))
+  )
+    return model;
   const next = structuredClone(model);
-  for (const i of group.issues) {
-    if (!ids.includes(i.id) || !canRecordDecision(model, i)) continue;
-    if (
-      group.issues.some(
-        (other) =>
-          other !== i && other.id === i.id && other.message !== i.message,
-      )
-    )
-      continue;
+  for (const i of eligible) {
+    if (!selected.has(i.id)) continue;
     const index = model.issues.indexOf(i);
     if (index === -1) {
       const basis = reviewBasis(model, i.id);
@@ -310,8 +363,9 @@ export function modelFindings(model: BuildingModel) {
       .filter((g) => g.kind === "action")
       .sort(
         (a, b) =>
+          reviewPriority(a) - reviewPriority(b) ||
           Number(b.issues.some((i) => i.severity === "error")) -
-          Number(a.issues.some((i) => i.severity === "error")),
+            Number(a.issues.some((i) => i.severity === "error")),
       ),
     assumptions: all.filter((g) => g.kind === "assumption"),
     history: all.filter(

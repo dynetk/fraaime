@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import PlanProcessing from "../src/components/PlanProcessing";
 import {
   processingAttempts,
+  completedDraft,
+  importStep,
   type ProcessingJob,
 } from "../src/lib/processing-jobs";
 const job = (
@@ -89,4 +91,42 @@ test("latest active job retains cancel; indexing disables a fresh run", () => {
     render([job("new")], true),
     /<button disabled="">Process selected sheets/,
   );
+});
+
+test("only a new final draft paired with its completed job can open automatically", () => {
+  const revision = { id: "r2", kind: "ai", job_id: "job" };
+  const done = job("job", "needs_review");
+  const known = new Set(["r1"]);
+  assert.equal(completedDraft([revision], [done], known), "r2");
+  for (const state of [
+    "failed",
+    "cancelled",
+    "extracting",
+    "needs_selection",
+  ]) {
+    assert.equal(
+      completedDraft([revision], [job("job", state)], known),
+      undefined,
+    );
+  }
+  for (const kind of ["human", "ai_partial"]) {
+    assert.equal(
+      completedDraft([{ ...revision, kind }, revision], [done], known),
+      undefined,
+    );
+  }
+  assert.equal(
+    completedDraft([revision], [job("other", "needs_review")], known),
+    undefined,
+  );
+  assert.equal(completedDraft([revision], [done], new Set(["r2"])), undefined);
+});
+test("a full page counter does not imply a finished model", () => {
+  const processing = { ...job("a", "extracting"), completed_pages: [1, 2] };
+  assert.equal(importStep(job("a", "preparing")), 1);
+  assert.equal(importStep(job("a", "needs_selection")), 2);
+  assert.equal(importStep(processing), 3);
+  assert.equal(importStep({ ...processing, phase: "Validating model" }), 4);
+  assert.equal(importStep(job("a", "needs_review")), 5);
+  assert.equal(importStep(job("a", "failed")), -1);
 });

@@ -16,7 +16,7 @@ function JobStatus({ job }: { job: ProcessingJob }) {
       <b>{job.phase}</b>
       <span className="badge">{job.state.replaceAll("_", " ")}</span>
       <span>
-        {job.completed_pages.length} pages completed · $
+        {job.completed_pages.length} sheets read · $
         {Number(job.spend).toFixed(3)} accounted / reserved
       </span>
       <time className="job-time" dateTime={job.created_at}>
