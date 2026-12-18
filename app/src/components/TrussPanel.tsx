@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { BuildingModel } from "@/lib/model";
 import {
   generateTrusses,
@@ -10,6 +10,11 @@ import {
   type Zone,
 } from "@/lib/trusses";
 import { removeElement, transformElement } from "@/lib/editing";
+import {
+  hasEstimatedHeight,
+  roomDimensionConflict,
+} from "@/lib/room-measurements";
+import RoomInventory from "./RoomInventory";
 import TrussHeightReview from "./TrussHeightReview";
 const FT = 304.8;
 function Measure({
@@ -68,6 +73,8 @@ export default function TrussPanel({
     selectedZone ??
     model.trussZones?.find((z) => z.id === active) ??
     model.trussZones?.[0];
+  const dimensionConflict = z && roomDimensionConflict(model, z);
+  const editor = useRef<HTMLDetailsElement>(null);
   const result = useMemo(() => {
     try {
       return modelTrusses(model);
@@ -117,11 +124,20 @@ export default function TrussPanel({
         trussZones: model.trussZones!.map((v) => (v.id === z.id ? next : v)),
       };
     });
+  const editZone = (id: string) => {
+    setActive(id);
+    onSelect(id);
+    setAdvanced(true);
+    requestAnimationFrame(() =>
+      editor.current?.scrollIntoView({ block: "start" }),
+    );
+  };
   return (
     <details className="panel truss-panel">
       <summary>
-        <strong>Ceiling / floor trusses</strong> · {result.members.length}{" "}
-        members ·{" "}
+        <strong>Ceiling / floor trusses</strong> ·{" "}
+        {new Set(result.members.map((m) => m.trussId)).size} trusses ·{" "}
+        {result.members.length} members ·{" "}
         {(result.members.reduce((s, m) => s + memberLength(m), 0) / FT).toFixed(
           2,
         )}{" "}
@@ -133,9 +149,12 @@ export default function TrussPanel({
       </p>
       <p role="status">
         {result.zones.length
-          ? `${result.zones.length} ${result.zones.length === 1 ? "room" : "rooms"} included in quantities.`
-          : "Trusses have not been added yet. Start with the preview below."}
+          ? `${result.zones.length} ${result.zones.length === 1 ? "zone" : "zones"} included in quantities.`
+          : z
+            ? "Trusses have not been added yet. Start with the preview below."
+            : "Add a room outline to start a truss preview."}
       </p>
+      <RoomInventory model={model} onChange={onChange} onEdit={editZone} />
       {z && (
         <TrussHeightReview
           key={`${model.name}:${z.levelId}:${model.trussZones?.[0]?.id}`}
@@ -143,11 +162,7 @@ export default function TrussPanel({
           levelId={z.levelId}
           onChange={onChange}
           onError={onError}
-          onEdit={(id) => {
-            setActive(id);
-            onSelect(id);
-            setAdvanced(true);
-          }}
+          onEdit={editZone}
         />
       )}
       {model.levels.length > 1 && (
@@ -174,6 +189,7 @@ export default function TrussPanel({
         </label>
       )}
       <details
+        ref={editor}
         open={advanced}
         onToggle={(e) => setAdvanced(e.currentTarget.open)}
         className="truss-advanced"
@@ -373,6 +389,60 @@ export default function TrussPanel({
                 <option value="depth">Along room depth</option>
               </select>
             </label>
+            {z.coverageBand === "remainder" && (
+              <div>
+                <p>
+                  This edge falls outside the continuous wall support. Correct
+                  the wall or room boundary, then fit it separately. The
+                  original room dimensions remain in the inventory.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    apply(() => ({
+                      ...model,
+                      trussZones: model.trussZones!.map((v) =>
+                        v.id === z.id
+                          ? fitZoneToWallFaces(model, {
+                              ...z,
+                              coverageBand: undefined,
+                            })
+                          : v,
+                      ),
+                    }))
+                  }
+                >
+                  Recheck corrected edge
+                </button>
+              </div>
+            )}
+            {z.partialEnd && (
+              <div>
+                <p className="fineprint">
+                  This span meets a short return or another part of this room.
+                  Check the opening and the full span on the source sheet.
+                  Correct the model before fitting the room.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      partialEnd: false,
+                      confirmed: false,
+                      evidence: [
+                        ...z.evidence,
+                        ...z.evidence.slice(-1).map((e) => ({
+                          ...e,
+                          note: "Reviewer checked the return and full span against the drawing. Wall fit still required.",
+                        })),
+                      ],
+                    })
+                  }
+                >
+                  I checked the full span against the drawing
+                </button>
+              </div>
+            )}
             <button
               onClick={() =>
                 apply(() => ({
@@ -420,6 +490,13 @@ export default function TrussPanel({
                 </button>
               </div>
             )}
+            {hasEstimatedHeight(z, model) && (
+              <p className="fineprint">
+                Estimated height. Check the ceiling against the source sheet
+                before confirming.
+              </p>
+            )}
+            {dimensionConflict && <p role="status">{dimensionConflict}</p>}
             <label>
               <input
                 type="checkbox"

@@ -14,6 +14,7 @@ import EstimatePanel from "./EstimatePanel";
 import { modelTrusses, generateTrusses } from "@/lib/trusses";
 import TrussPanel, { TrussSelection } from "./TrussPanel";
 import PanelConnections from "./PanelConnections";
+import PartitionFit from "./PartitionFit";
 import { MOCK_ESTIMATE_SETTINGS } from "@/lib/estimate-settings";
 import { currentModelSnapshot } from "@/lib/model-snapshot";
 import {
@@ -944,6 +945,12 @@ export default function Studio() {
                           </label>
                           {wall && (
                             <>
+                              <PartitionFit
+                                key={wall.id}
+                                model={model}
+                                wall={wall}
+                                onChange={change}
+                              />
                               {field("Length", length(wall), (n) =>
                                 change(
                                   transformElement(model, wall.id, {

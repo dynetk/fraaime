@@ -342,6 +342,22 @@ async function extractProjectShell(
     : undefined;
   if (detailStage && (!base || base.kind !== "project-shell"))
     throw new FatalError("Completed base shell required before details.");
+  if (roomStage && base) {
+    const floors = new Set(base.draft.levels.map((l) => l.planPage));
+    const sections = new Set(
+      base.draft.sheets.filter((s) => s.kind === "section").map((s) => s.page),
+    );
+    for (const [i, p] of pages.entries()) {
+      if (!roomsOnly && floors.has(p.page) && !("drawingGeometry" in p))
+        pages[i] = await pageEvidence(j.plan_id, p.page, trace, true);
+      else if (
+        sections.has(p.page) &&
+        p.drawingGeometry !== null &&
+        !p.drawingGeometry?.boxedTags
+      )
+        pages[i] = await pageEvidence(j.plan_id, p.page, trace, "section");
+    }
+  }
   await phase(jobId, "Checking AI input size and budget");
   const manifest = (
     await db.query<{ manifest: Manifest }>(
@@ -451,6 +467,7 @@ async function extractProjectShell(
           roomStage,
           request,
           focused?.targets,
+          roomsOnly,
         )
       : await extractShell(pages, j.plan_id, name, request);
     const stored: ShellResult = {

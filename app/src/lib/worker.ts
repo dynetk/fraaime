@@ -49,7 +49,18 @@ export interface Manifest {
   sheets: Sheet[];
   warnings: string[];
 }
+export type DrawingGeometry = {
+  boxedTags?: { text: string; x: number; y: number }[];
+  version: 1;
+  chainTicks?: [0 | 1, number, number, number][];
+  ticks?: [0 | 1, number, number, number][];
+  arrows?: [0 | 1, number, number, number][];
+  marks: { axis: 0 | 1; inches: number; region: number[] }[];
+  // Stroke axis, perpendicular position, start, end, pen width (displayed points).
+  runs: [0 | 1, number, number, number, number][];
+};
 export interface PageEvidence {
+  drawingGeometry?: DrawingGeometry | null;
   evidenceVersion?: number;
   coordinateSpace?: string;
   sourceRotation?: number;
@@ -97,6 +108,7 @@ export async function pageEvidence(
   planId: string,
   page: number,
   trace?: ProcessingTrace,
+  withGeometry: boolean | "section" = false,
 ): Promise<PageEvidence> {
   const { database } = await import("./db");
   const { readArtifact, writeArtifact } = await import("./storage");
@@ -105,18 +117,49 @@ export async function pageEvidence(
     "SELECT data FROM page_artifacts WHERE plan_id=$1 AND page=$2",
     [planId, page],
   );
+  let fallback: PageEvidence | undefined;
   if (old.rows[0]) {
     const read = () => readArtifact(old.rows[0].data.storageKey);
     const cached = (await (trace
       ? trace.measure("artifact_retrieval", read, page)
       : read())) as PageEvidence;
-    if (cached.evidenceVersion === 2) return cached;
+    if (cached.evidenceVersion === 2) {
+      // Re-read prior geometry once to pick up fractional labels and
+      // dimension ticks, retaining the original images used for extraction.
+      if (
+        !withGeometry ||
+        cached.drawingGeometry === null ||
+        (withGeometry === "section"
+          ? cached.drawingGeometry?.boxedTags !== undefined
+          : cached.drawingGeometry?.chainTicks !== undefined)
+      )
+        return cached;
+      fallback = cached;
+    }
   }
-  const render = () => worker<PageEvidence>("/page", planId, page);
+  const render = async () => {
+    try {
+      const fresh = await worker<PageEvidence>("/page", planId, page);
+      if (!fallback) return fresh;
+      // Preserve the images, text and coordinate space used by earlier stages.
+      if (
+        fresh.width !== fallback.width ||
+        fresh.height !== fallback.height ||
+        fresh.rotation !== fallback.rotation ||
+        !("drawingGeometry" in fresh)
+      )
+        return fallback;
+      return { ...fallback, drawingGeometry: fresh.drawingGeometry };
+    } catch (error) {
+      if (!fallback) throw error;
+      return fallback;
+    }
+  };
   const data = await (trace
       ? trace.measure("rendering", render, page)
       : render()),
     key = `artifacts/${planId}/page-${page}-v2.json`;
+  if (data === fallback) return data;
   // Recheck deletion before writing an artifact after an expensive render.
   await db.transaction(async (tx) => {
     const p = await tx.query(

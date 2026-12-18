@@ -1,5 +1,6 @@
 import type { BuildingModel } from "./model";
 import type { Transform } from "./editing";
+import { hasEstimatedHeight, roomDimensionConflict } from "./room-measurements";
 import { MEMBER_FACE } from "./framing-constants";
 export type Zone = NonNullable<BuildingModel["trussZones"]>[number];
 export type Member = NonNullable<Zone["members"]>[number];
@@ -112,6 +113,21 @@ export function zoneFitsFloor(z: Zone, level: BuildingModel["levels"][number]) {
   }
   return !level.voids.some((h) => h.some((p) => insideRing(p, ring)));
 }
+export function trussPositions(across: number) {
+  if (!Number.isFinite(across) || across > 100000) return [];
+  // Keep the entire 3.5-inch width inside the room; regular 24-inch bays plus final gap.
+  const first = -across / 2 + TRUSS_WIDTH / 2,
+    last = across / 2 - TRUSS_WIDTH / 2;
+  if (last < first) return [];
+  const positions = [first];
+  for (let n = 1; first + n * TRUSS_SPACING < last - EPS; n++)
+    positions.push(first + n * TRUSS_SPACING);
+  // Do not add an edge truss if it overlaps the last regular 24-inch station.
+  // In that case the remaining clear edge gap is already well below 24 inches.
+  if (last - positions[positions.length - 1] >= TRUSS_WIDTH - EPS)
+    positions.push(last);
+  return positions;
+}
 /** A zone is one physical assembly. Shared floor/ceiling is never generated twice. */
 export function generateTrusses(z: Zone): Member[] {
   if (
@@ -127,17 +143,8 @@ export function generateTrusses(z: Zone): Member[] {
     span = alongX ? z.width : z.depth,
     across = alongX ? z.depth : z.width;
   const members: Member[] = [];
-  // Keep the entire 3.5-inch width inside the room; regular 24-inch bays plus final gap.
-  const first = -across / 2 + TRUSS_WIDTH / 2,
-    last = across / 2 - TRUSS_WIDTH / 2;
-  if (last < first) return [];
-  const positions = [first];
-  for (let n = 1; first + n * TRUSS_SPACING < last - EPS; n++)
-    positions.push(first + n * TRUSS_SPACING);
-  // Do not add an edge truss if it overlaps the last regular 24-inch station.
-  // In that case the remaining clear edge gap is already well below 24 inches.
-  if (last - positions[positions.length - 1] >= TRUSS_WIDTH - EPS)
-    positions.push(last);
+  const positions = trussPositions(across);
+  if (!positions.length) return [];
   if (positions.length * Math.ceil(span / WEB_BAY) * 4 > 10000)
     throw new Error(
       "Truss zone exceeds 10,000 members. Divide it into smaller zones.",
@@ -194,6 +201,7 @@ function faceDistance(
   z: Zone,
   point: readonly number[],
   toward: readonly number[],
+  excluded?: { reason?: string },
 ) {
   const level = model.levels.find((l) => l.id === z.levelId);
   if (!level) return [];
@@ -215,6 +223,10 @@ function faceDistance(
     const along = (point[0] - w.start[0]) * tx + (point[2] - w.start[1]) * tz;
     if (along < -WALL_FACE_TOLERANCE || along > length + WALL_FACE_TOLERANCE)
       continue;
+    const signed = (point[0] - w.start[0]) * nx + (point[2] - w.start[1]) * nz;
+    // toward points from chord endpoint into the room, so use the inside face.
+    const distance =
+      ((Math.sign(projection) * w.thickness) / 2 - signed) / projection;
     const profile = w.topProfile;
     let top = w.height;
     if (profile?.length) {
@@ -228,8 +240,10 @@ function faceDistance(
     if (
       y < level.elevation - WALL_FACE_TOLERANCE ||
       y > level.elevation + top + WALL_FACE_TOLERANCE
-    )
+    ) {
+      if (excluded && Math.abs(distance) <= 304.8) excluded.reason = "height";
       continue;
+    }
     if (
       model.openings.some(
         (o) =>
@@ -239,13 +253,11 @@ function faceDistance(
           y < level.elevation + o.sill + o.height - WALL_FACE_TOLERANCE &&
           y > level.elevation + o.sill + WALL_FACE_TOLERANCE,
       )
-    )
+    ) {
+      if (excluded && Math.abs(distance) <= 304.8) excluded.reason = "opening";
       continue;
-    const signed = (point[0] - w.start[0]) * nx + (point[2] - w.start[1]) * nz;
-    // toward points from chord endpoint into the room; choose that side's face.
-    result.push(
-      ((Math.sign(projection) * w.thickness) / 2 - signed) / projection,
-    );
+    }
+    result.push(distance);
   }
   return result;
 }
@@ -288,6 +300,67 @@ export function unsupportedTrussEnds(
   );
   return count + 2 * [...groups].filter((id) => !chords.has(id)).length;
 }
+// Report the first failing side using the same stations as the fitter.
+// A nearby rectangle can explain an open edge, but never supplies support.
+function spanFailure(
+  model: BuildingModel,
+  z: Zone,
+  ends: {
+    point: number[];
+    toward: number[];
+    distance: number | undefined;
+    reason?: string;
+  }[],
+) {
+  const missing = ends.filter((e) => e.distance === undefined);
+  const prefix =
+    "No continuous opposing wall face within 12 inches at every station. ";
+  if (!missing.length)
+    return (
+      prefix +
+      "The wall steps across the span. Check the offset and divide the room only at real supports."
+    );
+  const count =
+    missing.length +
+    " of " +
+    ends.length +
+    " positions on this side lack support. ";
+  if (missing.some((e) => e.reason === "height"))
+    return prefix + count + "Check the wall top and ceiling height.";
+  if (missing.some((e) => e.reason === "opening"))
+    return (
+      prefix +
+      count +
+      "An opening crosses the ceiling line. Check its height and location."
+    );
+  if (
+    z.roomId &&
+    missing.some(({ point: p, toward: t }) =>
+      model.trussZones?.some((other) => {
+        if (
+          other.id === z.id ||
+          other.levelId !== z.levelId ||
+          other.roomId !== z.roomId
+        )
+          return false;
+        const [x, y] = zoneLocal(other, [p[0] - t[0] * 100, p[2] - t[1] * 100]);
+        return Math.abs(x) < other.width / 2 && Math.abs(y) < other.depth / 2;
+      }),
+    )
+  )
+    return (
+      prefix +
+      count +
+      "An adjacent part of this room may share an open edge. Check whether the span should continue through it."
+    );
+  if (
+    missing.every((e) => e === ends[0] || e === ends.at(-1)) &&
+    missing.length < ends.length
+  )
+    return prefix + count + "Check the room corners and where the wall ends.";
+  return prefix + count + "Check the wall length, position and room outline.";
+}
+
 /** Explicit reviewer action, limited to nearby parallel faces. Never alters walls. */
 export function fitZoneToWallFaces(model: BuildingModel, input: Zone): Zone {
   if (input.heightUnresolved)
@@ -300,31 +373,30 @@ export function fitZoneToWallFaces(model: BuildingModel, input: Zone): Zone {
     chords = generateTrusses(z).filter((m) => m.role === "bottom chord");
   if (!chords.length) throw Error("No truss stations available for this zone.");
   const shifts = [0, 1].map((end) => {
-    const options = chords.map((c) => {
+    const ends = chords.map((c) => {
       const other = end === 0 ? c.end : c.start,
         p = end === 0 ? c.start : c.end;
       const length = Math.hypot(other[0] - p[0], other[2] - p[2]);
-      return faceDistance(model, z, p, [
-        (other[0] - p[0]) / length,
-        (other[2] - p[2]) / length,
-      ])
+      const toward = [(other[0] - p[0]) / length, (other[2] - p[2]) / length];
+      const excluded: { reason?: string } = {};
+      const distance = faceDistance(model, z, p, toward, excluded)
         .filter((d) => Math.abs(d) <= 304.8)
         .sort((a, b) => Math.abs(a) - Math.abs(b))[0];
+      return { point: p, toward, distance, ...excluded };
     });
+    const options = ends.map((e) => e.distance);
     if (
       options.some((v) => v === undefined) ||
       Math.max(...options) - Math.min(...options) > WALL_FACE_TOLERANCE
     )
-      throw Error(
-        "No continuous opposing wall face within 12 inches at every station. Check the source; expand/merge the room or correct the wall geometry first.",
-      );
+      throw Error(spanFailure(model, z, ends));
     return options.reduce((a, b) => a + b, 0) / options.length;
   });
   const alongX =
       z.spanAxis === "width" || (z.spanAxis !== "depth" && z.width <= z.depth),
     angle = (z.rotation * Math.PI) / 180 + (alongX ? 0 : Math.PI / 2);
   const delta = (shifts[0] - shifts[1]) / 2;
-  return {
+  const fitted: Zone = {
     ...input,
     center: [
       input.center[0] + Math.cos(angle) * delta,
@@ -335,6 +407,24 @@ export function fitZoneToWallFaces(model: BuildingModel, input: Zone): Zone {
       : { depth: input.depth - shifts[0] - shifts[1] }),
     confirmed: false,
   };
+  const conflict = roomDimensionConflict(model, fitted);
+  if (conflict) throw Error(conflict);
+  // A fitted rectangle must not grow into a neighboring draft. Checking
+  // only accepted assemblies misses this when the neighbor has no height.
+  if (
+    model.trussZones?.some(
+      (o) =>
+        o.id !== input.id &&
+        o.levelId === input.levelId &&
+        zonesOverlap(fitted, o) &&
+        !zonesOverlap(input, o),
+    )
+  ) {
+    throw Error(
+      "Fitting this span would overlap an adjacent room outline. Review the wall step or open edge first.",
+    );
+  }
+  return fitted;
 }
 
 /** Refuse overlapping physical zones, even when represented from different stories. */
@@ -360,6 +450,19 @@ export function modelTrusses(model: BuildingModel) {
         `${z.label}: confirm room boundaries and ceiling height to generate trusses.`,
       );
       continue;
+    }
+    if (
+      z.inferred &&
+      (z.coverageBand === "remainder" ||
+        z.partialEnd ||
+        z.scaledClearMm ||
+        model.issues.some((i) => i.id === "faces-" + z.id && !i.resolved))
+    ) {
+      const conflict = roomDimensionConflict(model, z);
+      if (conflict) {
+        warnings.push(z.label + ": " + conflict);
+        continue;
+      }
     }
     if (
       z.kind === "shared-floor-ceiling" &&
@@ -722,8 +825,17 @@ export function mergeRoomZones(
     throw Error(
       "Only touching zones whose union is a full rectangle can merge. L-shaped empty areas must stay open.",
     );
+  const estimated =
+    hasEstimatedHeight(a, model) || hasEstimatedHeight(b, model);
   const merged: Zone = {
     ...a,
+    // The individual parts' dimensions cannot describe their union.
+    printedClearMm: {},
+    scaledClearMm: undefined,
+    partialEnd: a.partialEnd || b.partialEnd,
+    coverageBand: undefined,
+    heightEstimated: estimated,
+    heightReview: estimated ? undefined : (a.heightReview ?? b.heightReview),
     label: `${a.label} + ${b.label}`.slice(0, 240),
     center: zonePoint(a, (min[0] + max[0]) / 2, (min[1] + max[1]) / 2),
     width,

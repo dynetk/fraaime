@@ -1,3 +1,5 @@
+import { alignArrayExtent, recoverEnclosedRoom } from "./room-dimensions";
+import { hasEstimatedHeight } from "./room-measurements";
 import { ModelSchema, type BuildingModel } from "./model";
 import { fitZoneToWallFaces, modelTrusses, type Zone } from "./trusses";
 
@@ -11,6 +13,7 @@ export function reviewRoomHeights(
     basis: "floor-model" | "reviewer-entered";
     note: string;
     generate: boolean;
+    replaceEstimate?: boolean;
   },
 ) {
   if (
@@ -40,7 +43,12 @@ export function reviewRoomHeights(
   let heightsApplied = 0,
     generatedRooms = 0;
   model.trussZones = model.trussZones!.map((z) => {
-    if (!eligible(z) || !z.heightUnresolved) return z;
+    if (
+      !eligible(z) ||
+      (!z.heightUnresolved &&
+        !(options.replaceEstimate && hasEstimatedHeight(z, input)))
+    )
+      return z;
     heightsApplied++;
     updatedIds.add(z.id);
     return {
@@ -70,7 +78,17 @@ export function reviewRoomHeights(
       // earlier in the saved array and would otherwise take precedence on overlap.
       const retained = modelTrusses(model).zones.map((z) => z.id);
       try {
-        const fitted = { ...fitZoneToWallFaces(model, zone), confirmed: true };
+        let fit: Zone;
+        try {
+          fit = fitZoneToWallFaces(model, zone);
+        } catch (error) {
+          const anchored = alignArrayExtent(model, zone);
+          const recovery =
+            anchored === zone ? recoverEnclosedRoom(model, zone) : anchored;
+          if (!recovery) throw error;
+          fit = fitZoneToWallFaces(model, recovery);
+        }
+        const fitted = { ...fit, confirmed: true };
         const proposed = {
           ...model,
           trussZones: model.trussZones!.map((z) => (z.id === id ? fitted : z)),
@@ -89,7 +107,9 @@ export function reviewRoomHeights(
         generatedRooms++;
       } catch (e) {
         messages.push(
-          `${zone.label}: ${e instanceof Error ? e.message : String(e)}`,
+          e instanceof Error && e.message.startsWith(zone.label + ":")
+            ? e.message
+            : `${zone.label}: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
     }

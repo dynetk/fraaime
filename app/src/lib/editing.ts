@@ -144,6 +144,9 @@ export function removeElement(input: BuildingModel, id: string) {
     m.roofs = m.roofs.filter((r) => r.levelId !== id);
     m.levels = m.levels.filter((l) => l.id !== id);
     m.furniture = m.furniture?.filter((f) => f.levelId !== id);
+    m.roomMeasurements = m.roomMeasurements
+      ?.filter((r) => r.levelId !== id)
+      .map((r) => (r.upperLevelId === id ? { ...r, upperLevelId: null } : r));
     m.trussZones = m.trussZones
       ?.filter((z) => z.levelId !== id)
       .map((z) =>

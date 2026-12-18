@@ -17,6 +17,7 @@ import httpx
 import pdfplumber
 from fastapi import FastAPI, Header, HTTPException
 from PIL import Image
+from drawing_geometry import drawing_geometry
 from title_ocr import ocr_file, OCR_VERSION
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter, Transformation, __version__ as PYPDF_VERSION
@@ -165,7 +166,7 @@ def page_file(path: Path, page_number: int, max_pages: int):
     if not vector_available:
         text,text_source=fallback_text(path,page_number,30000)
         warning='Native vector extraction unavailable. Use the rendered drawing and dimensions; do not infer missing geometry from an empty line list.'
-        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=warning+'\n'+text,textSource=text_source,lines=[],images=images,warnings=[warning])
+        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=warning+'\n'+text,textSource=text_source,lines=[],images=images,warnings=[warning],drawingGeometry=None)
     with pdfplumber.open(normalized) as doc:
         page=doc.pages[0]
         lines=[]
@@ -180,7 +181,12 @@ def page_file(path: Path, page_number: int, max_pages: int):
             if len(lines) >= 2000:
                 break
         visible=page.crop((0,0,width,height))
-        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=(visible.extract_text() or '')[:30000],lines=lines,images=images)
+        try:
+            geometry=drawing_geometry(page, width, height)
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
+            logger.warning('Skipping unreliable drawing marks on page %s',page_number)
+            geometry=None
+        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=(visible.extract_text() or '')[:30000],lines=lines,images=images,drawingGeometry=geometry)
 
 def clip_segment(segment, width, height):
     """Liang-Barsky clipping preserves diagonal direction at the visible boundary."""

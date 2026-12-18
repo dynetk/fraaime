@@ -774,3 +774,278 @@ test("room-only compilation automatically fits a new trace with a printed clear 
   const renewed = compileRooms(draft, result, baseDraft(), pages, "test");
   assert.equal(renewed.trussZones![0].width, 2000);
 });
+
+test("room compilation keeps separate parts, protects prior groups and flags repeated or overlapping rectangles", async () => {
+  const { compileRooms, RoomResponseSchema } =
+    await import("../src/lib/room-extraction");
+  const base = compileShell(baseDraft(), pages, "test", "Split room");
+  const part = {
+    id: "west",
+    roomId: "utility",
+    label: "West",
+    levelId: "L1",
+    kind: "ceiling",
+    upperLevelId: null,
+    corners: [
+      [0.12, 0.12],
+      [0.28, 0.12],
+      [0.28, 0.28],
+      [0.12, 0.28],
+    ],
+    evidence: [ev()],
+    ceilingHeight: { ...dim(2700), estimated: true },
+    clearWidth: dim(2000),
+    clearDepth: { ...dim(2000), estimated: true },
+  };
+  const next = {
+    ...part,
+    id: "east",
+    label: "East",
+    corners: [
+      [0.28, 0.12],
+      [0.44, 0.12],
+      [0.44, 0.2],
+      [0.28, 0.2],
+    ],
+    clearDepth: { ...dim(1000), evidence: [] },
+  };
+  const draft = RoomResponseSchema.parse({
+    version: 1,
+    issues: [],
+    roomZones: [part, next, { ...part, id: "overlap" }, next],
+  });
+  const r = compileRooms(draft, base, baseDraft(), pages, "test");
+  assert.equal(r.trussZones!.length, 2);
+  assert.deepEqual(
+    r.trussZones!.map((z) => z.roomId),
+    ["utility", "utility"],
+  );
+  assert.equal(new Set(r.trussZones!.map((z) => z.id)).size, 2);
+  for (const z of r.trussZones!) {
+    assert.equal(z.heightEstimated, true);
+    assert.deepEqual(z.printedClearMm, { width: 2000 });
+    assert.equal(z.confirmed, false);
+  }
+  assert(
+    r.unresolvedObservations!.some((i) =>
+      i.reason.includes("Overlapping parts"),
+    ),
+  );
+  assert(r.issues.some((i) => i.message.includes("duplicate zone ID")));
+  const saved = ModelSchema.parse(JSON.parse(JSON.stringify(r)));
+  saved.trussZones![0].members = [];
+  saved.trussZones![1].center[0] += 5;
+  const repeat = compileRooms(
+    {
+      ...draft,
+      roomZones: draft.roomZones.map((z) => ({ ...z, id: z.id + "-renamed" })),
+    },
+    saved,
+    baseDraft(),
+    pages,
+    "new",
+  );
+  assert.deepEqual(repeat.trussZones, saved.trussZones);
+});
+
+import {
+  compileRooms as compileInventory,
+  RoomInventorySchema,
+} from "../src/lib/room-extraction";
+import { reviewUnplacedRoom } from "../src/lib/room-inventory";
+import { individualHeightNeeded, roomHeight } from "../src/lib/truss-review";
+import { removeElement } from "../src/lib/editing";
+import { currentModelSnapshot as roomSnapshot } from "../src/lib/model-snapshot";
+
+const inventoryPart = {
+  label: "Study",
+  corners: [
+    [0.12, 0.12],
+    [0.28, 0.12],
+    [0.28, 0.28],
+    [0.12, 0.28],
+  ],
+  clearWidth: dim(2000),
+  clearDepth: dim(2000),
+};
+const sourceRoom = {
+  roomId: "A",
+  label: "Study",
+  levelId: "L1",
+  kind: "ceiling",
+  upperLevelId: null,
+  note: "Check north wall.",
+  ceilingType: "flat",
+  ceilingHeight: dim(2700),
+  evidence: [ev()],
+  parts: [inventoryPart],
+};
+function inventory(
+  rooms: unknown[],
+  base = compileShell(baseDraft(), pages, "test", "Source rooms"),
+) {
+  return compileInventory(
+    RoomInventorySchema.parse({ version: 2, rooms, issues: [] }),
+    base,
+    baseDraft(),
+    pages,
+    "test",
+  );
+}
+test("inventory preserves source heights through missing, malformed and out-of-floor traces", () => {
+  for (const corners of [
+    [],
+    [[0.1, 0.1]],
+    [
+      [0.4, 0.4],
+      [0.5, 0.4],
+      [0.5, 0.5],
+      [0.4, 0.5],
+    ],
+  ]) {
+    const m = inventory([
+      { ...sourceRoom, parts: [{ ...inventoryPart, corners }] },
+    ]);
+    assert.equal(m.trussZones?.length, 0);
+    const saved = roomSnapshot(
+      ModelSchema.parse(JSON.parse(JSON.stringify(m))),
+    );
+    const r = saved.roomMeasurements![0];
+    assert.equal(r.ceilingHeightMm, 2700);
+    assert.equal(r.heightEvidence[0].sheet, "A2");
+    assert.equal(r.parts[0].widthMm, 2000);
+    assert.equal(saved.framingQuantities?.trussCount, 0);
+  }
+});
+test("a height correction and new outline remain separate, reversible and unconfirmed after a rerun", () => {
+  const m = inventory([{ ...sourceRoom, parts: [] }]);
+  const r = m.roomMeasurements![0];
+  const edit = { heightMm: 2600, note: "A2 checked" };
+  const corrected = reviewUnplacedRoom(m, r, edit);
+  assert.equal(corrected.trussZones?.length, 0);
+  const bounds = {
+    id: "added",
+    center: [1600, 1600] as [number, number],
+    width: 2000,
+    depth: 2000,
+    rotation: 0,
+  };
+  assert.throws(
+    () => reviewUnplacedRoom(m, r, edit, { ...bounds, center: [5000, 5000] }),
+    /voids/,
+  );
+  const next = reviewUnplacedRoom(corrected, r, edit, bounds);
+  const replay = inventory([sourceRoom], next);
+  assert.equal(replay.roomMeasurements![0].ceilingHeightMm, 2700);
+  assert.deepEqual(replay.roomMeasurements![0].correction, edit);
+  assert.equal(replay.trussZones![0].ceilingHeight, 2600);
+  assert.equal(replay.trussZones![0].confirmed, false);
+  assert.throws(() => reviewUnplacedRoom(replay, r, edit), /current outline/);
+  assert.equal(removeElement(replay, "L1").roomMeasurements?.length, 0);
+  assert.equal(m.roomMeasurements![0].correction, undefined);
+});
+test("nonflat and unknown rooms, duplicate tags and missing citations cannot silently supply heights", () => {
+  const m = inventory(
+    ["open", "variable", "unknown", "flat"].map((ceilingType, i) => ({
+      ...sourceRoom,
+      roomId: "r" + i,
+      ceilingType,
+      ceilingHeight: i === 3 ? { ...dim(2500), evidence: [ev(20)] } : dim(2700),
+    })),
+  );
+  assert.equal(m.roomMeasurements?.length, 4);
+  assert(m.roomMeasurements!.every((r) => r.ceilingHeightMm === null));
+  assert.equal(m.trussZones?.length, 2);
+  const z = m.trussZones![0];
+  assert(individualHeightNeeded(z, m));
+  assert.equal(roomHeight(m, z, 2800).heightMm, null);
+  assert.throws(
+    () =>
+      reviewUnplacedRoom(m, m.roomMeasurements![0], {
+        heightMm: 2700,
+        note: "Check",
+      }),
+    /flat ceiling/,
+  );
+  assert.equal(inventory([sourceRoom, sourceRoom]).trussZones?.length, 0);
+  assert.equal(
+    inventory([{ ...sourceRoom, evidence: [ev(2)] }]).roomMeasurements?.length,
+    0,
+  );
+});
+test("fresh rooms can reuse extraction indices without replacing existing zones", () => {
+  const base = inventory([sourceRoom]);
+  const result = inventory(
+    [
+      {
+        ...sourceRoom,
+        roomId: "B",
+        parts: [
+          {
+            ...inventoryPart,
+            corners: [
+              [0.32, 0.12],
+              [0.48, 0.12],
+              [0.48, 0.28],
+              [0.32, 0.28],
+            ],
+          },
+        ],
+      },
+    ],
+    base,
+  );
+  assert.deepEqual(result.trussZones![0], base.trussZones![0]);
+  assert.equal(new Set(result.trussZones!.map((z) => z.id)).size, 2);
+});
+test("both clear dimensions can be recovered only from unique continuous inside faces", () => {
+  const base = compileShell(baseDraft(), pages, "test", "Enclosure");
+  const w = { ...base.walls[0], thickness: 100, levelId: "L1", height: 3000 };
+  base.walls = [
+    [250, 250, 250, 2250],
+    [2250, 250, 2250, 2250],
+    [250, 250, 2250, 250],
+    [250, 2250, 2250, 2250],
+  ].map(([x, y, u, v], i) => ({
+    ...w,
+    id: "wall" + i,
+    start: [x, y],
+    end: [u, v],
+  }));
+  const r = {
+    ...sourceRoom,
+    parts: [{ ...inventoryPart, clearWidth: dim(1900), clearDepth: dim(1900) }],
+  };
+  const fit = inventory([r], base);
+  assert.deepEqual(fit.walls, base.walls);
+  assert.deepEqual(
+    [fit.trussZones![0].width, fit.trussZones![0].depth],
+    [1900, 1900],
+  );
+  base.walls.push({ ...base.walls[0], id: "ambiguous" });
+  assert(Math.abs(inventory([r], base).trussZones![0].width - 2000) < 0.01);
+});
+
+test("later processing retains independent height and clear-size citations without outlines", async () => {
+  const { selectStageEvidence } = await import("../src/lib/stage-evidence");
+  const m = inventory([
+    {
+      ...sourceRoom,
+      parts: [
+        {
+          ...inventoryPart,
+          corners: [],
+          clearWidth: { ...dim(2000), evidence: [ev(3)] },
+        },
+      ],
+    },
+  ]);
+  const draft = baseDraft();
+  draft.sheets[1].kind = "schedule";
+  draft.sheets[2].kind = "schedule";
+  const selected = selectStageEvidence(pages, draft, m, "rooms");
+  assert.deepEqual(
+    selected.map((p) => p.page),
+    [1, 2, 3],
+  );
+});

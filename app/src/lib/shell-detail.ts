@@ -1144,6 +1144,9 @@ export function compileShellDetail(
       depth,
       rotation: (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI,
       ceilingHeight: height,
+      ...(room.ceilingHeight.estimated && height > 0
+        ? { heightEstimated: true }
+        : {}),
       kind: room.kind,
       upperLevelId: room.upperLevelId,
       confirmed: false,

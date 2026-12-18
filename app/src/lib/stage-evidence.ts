@@ -37,6 +37,11 @@ export function selectStageEvidence(
     ...(base.scheduleEntries ?? []),
     ...(base.unresolvedObservations ?? []),
     ...(base.trussZones ?? []),
+    ...(base.roomMeasurements ?? []).flatMap((r) => [
+      r,
+      { evidence: r.heightEvidence },
+      ...r.parts,
+    ]),
   ];
   for (const source of sources)
     for (const e of source.evidence) required.add(e.page);

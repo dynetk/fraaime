@@ -115,8 +115,54 @@ export const TrussMember = z.object({
   start: z.tuple([coord, coord, coord]),
   end: z.tuple([coord, coord, coord]),
 });
+// Drawing observations are retained even when no rectangular span is possible.
+export const CeilingType = z.enum(["flat", "variable", "open", "unknown"]);
+export const RoomMeasurement = z.object({
+  levelId: id,
+  roomId: id,
+  label: base.label,
+  ceilingType: CeilingType,
+  ceilingHeightMm: z.number().positive().max(30000).nullable(),
+  heightEstimated: z.boolean(),
+  heightEvidence: z.array(Evidence),
+  evidence: z.array(Evidence),
+  note: z.string(),
+  kind: z.enum(["ceiling", "shared-floor-ceiling"]),
+  upperLevelId: id.nullable(),
+  parts: z.array(
+    z.object({
+      label: base.label,
+      widthMm: z.number().positive().nullable(),
+      depthMm: z.number().positive().nullable(),
+      evidence: z.array(Evidence),
+    }),
+  ),
+  correction: z
+    .object({
+      heightMm: z.number().positive().max(30000),
+      note: z.string().trim().min(1).max(1000),
+    })
+    .optional(),
+});
+export type RoomMeasurement = z.infer<typeof RoomMeasurement>;
 export const TrussZone = z.object({
   heightUnresolved: z.boolean().optional(),
+  // Preserve the extraction basis independently of a later reviewer override.
+  heightEstimated: z.boolean().optional(),
+  coverageBand: z.enum(["supported", "remainder"]).optional(),
+  partialEnd: z.boolean().optional(),
+  scaledClearMm: z
+    .object({
+      width: z.number().positive().optional(),
+      depth: z.number().positive().optional(),
+    })
+    .optional(),
+  printedClearMm: z
+    .object({
+      width: z.number().positive().optional(),
+      depth: z.number().positive().optional(),
+    })
+    .optional(),
   heightReview: z
     .object({
       basis: z.enum(["floor-model", "reviewer-entered"]),
@@ -156,6 +202,7 @@ export const ModelSchema = ExtractionModelSchema.extend({
     )
     .max(5000),
   furniture: z.array(FurnitureSchema).max(200).optional(),
+  roomMeasurements: z.array(RoomMeasurement).max(500).optional(),
   trussZones: z.array(TrussZone).max(500).optional(),
   framingQuantities: z
     .object({

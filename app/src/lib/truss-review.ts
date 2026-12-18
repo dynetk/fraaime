@@ -1,3 +1,4 @@
+import { hasEstimatedHeight } from "./room-measurements";
 import type { BuildingModel } from "./model";
 import { reviewRoomHeights } from "./truss-height-review";
 import { memberLength, modelTrusses, type Zone } from "./trusses";
@@ -9,10 +10,26 @@ export const roomName = (label: string) =>
       "",
     )
     .trim();
-export function individualHeightNeeded(z: Zone) {
+export function individualHeightNeeded(z: Zone, model?: BuildingModel) {
+  if (
+    hasEstimatedHeight(z, model) ||
+    z.coverageBand === "remainder" ||
+    z.partialEnd
+  )
+    return true;
+  if (
+    z.heightUnresolved &&
+    model?.roomMeasurements?.some(
+      (r) =>
+        r.levelId === z.levelId &&
+        r.roomId === z.roomId &&
+        r.ceilingType !== "flat",
+    )
+  )
+    return true;
   return (
     !!z.heightUnresolved &&
-    /garage|mechanical|step[- ]down|vault|pitched|dropped ceiling|sloped ceiling|conflicting.*height|height.*conflict/i.test(
+    /unverified compartment height|lower line between wall faces|unverified local soffit|garage|mechanical|step[- ]down|vault|pitched|dropped ceiling|sloped ceiling|conflicting.*height|height.*conflict/i.test(
       [z.label, ...z.evidence.map((e) => e.note)].join(" "),
     )
   );
@@ -26,9 +43,40 @@ export type RoomPreview = {
   name: string;
   status: "ready" | "height-needed" | "geometry-needed";
   heightMm: number | null;
-  origin: "detected" | "entered" | "suggested" | "missing";
+  origin: "estimated" | "detected" | "entered" | "suggested" | "missing";
   message: string;
 };
+/** Use the same height and origin on the room card and in the preview. */
+export function roomHeight(
+  model: BuildingModel,
+  zone: Zone,
+  suggestion: number | null,
+  override?: number,
+  basis?: "floor-model" | "reviewer-entered",
+): Pick<RoomPreview, "heightMm" | "origin"> {
+  const estimated = hasEstimatedHeight(zone, model);
+  if (override !== undefined && (zone.heightUnresolved || estimated))
+    return { heightMm: override, origin: "entered" };
+  if (zone.heightUnresolved) {
+    if (individualHeightNeeded(zone, model) || suggestion === null)
+      return { heightMm: null, origin: "missing" };
+    return {
+      heightMm: suggestion,
+      origin: basis === "reviewer-entered" ? "entered" : "suggested",
+    };
+  }
+  return {
+    heightMm: zone.ceilingHeight,
+    origin: estimated
+      ? "estimated"
+      : zone.heightReview?.basis === "floor-model"
+        ? "suggested"
+        : zone.heightReview
+          ? "entered"
+          : "detected",
+  };
+}
+
 /** Pure preview: no saved edits or approvals are made until the user applies it. */
 export function previewRoomTrusses(
   input: BuildingModel,
@@ -53,25 +101,13 @@ export function previewRoomTrusses(
   );
   for (const zone of pending) {
     const override = options.overrides[zone.id];
-    const entered = override !== undefined;
-    const height = zone.heightUnresolved
-      ? entered
-        ? override
-        : individualHeightNeeded(zone)
-          ? null
-          : options.suggestedHeightMm
-      : zone.ceilingHeight;
-    const origin: RoomPreview["origin"] = zone.heightUnresolved
-      ? entered
-        ? "entered"
-        : height === null
-          ? "missing"
-          : options.suggestedBasis === "reviewer-entered"
-            ? "entered"
-            : "suggested"
-      : zone.heightReview
-        ? "entered"
-        : "detected";
+    const { heightMm: height, origin } = roomHeight(
+      input,
+      zone,
+      options.suggestedHeightMm,
+      override,
+      options.suggestedBasis,
+    );
     const row = {
       id: zone.id,
       name: roomName(zone.label),
@@ -104,6 +140,7 @@ export function previewRoomTrusses(
         basis: origin === "suggested" ? "floor-model" : "reviewer-entered",
         note,
         generate: true,
+        replaceEstimate: override !== undefined,
       });
       // Failed rooms keep their original state. A preview must not silently save
       // a height suggestion to a room the user is not adding to the model.
@@ -138,7 +175,45 @@ export function previewRoomTrusses(
     model,
     rooms,
     ready: addedIds.size,
+    trussCount: new Set(members.map((m) => m.trussId)).size,
     memberCount: members.length,
     linearFeet: members.reduce((n, m) => n + memberLength(m), 0) / 304.8,
   };
+}
+
+// A reviewer can enter one verified height for matching parts of one
+// flat field. Never copy a model suggestion or a neighboring room's value.
+export function matchingHeightParts(model: BuildingModel, source: Zone) {
+  const eligible = (z: Zone) =>
+    z.inferred &&
+    !z.confirmed &&
+    !z.members &&
+    !z.heightReview &&
+    z.kind !== "slab-on-grade" &&
+    z.coverageBand !== "remainder" &&
+    !z.partialEnd &&
+    (z.heightUnresolved || hasEstimatedHeight(z, model)) &&
+    !/\b(lower line between wall faces|soffit|vault|vaulted|pitched|sloped|step[- ]down|mechanical|garage|dropped|compartment|water closet|wc)\b/i.test(
+      [z.label, ...z.evidence.map((e) => e.note)].join(" "),
+    );
+  const row = model.roomMeasurements?.find(
+    (r) => r.levelId === source.levelId && r.roomId === source.roomId,
+  );
+  if (
+    !row ||
+    !eligible(source) ||
+    !["flat", "unknown"].includes(row.ceilingType)
+  )
+    return [];
+  return (model.trussZones ?? []).filter(
+    (z) =>
+      z.id !== source.id &&
+      z.roomId === source.roomId &&
+      z.levelId === source.levelId &&
+      z.kind === source.kind &&
+      z.upperLevelId === source.upperLevelId &&
+      !!z.heightUnresolved === !!source.heightUnresolved &&
+      Math.abs(z.ceilingHeight - source.ceilingHeight) <= 1 &&
+      eligible(z),
+  );
 }

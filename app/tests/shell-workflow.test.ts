@@ -196,7 +196,7 @@ test("joint workflow checkpoints once, preserves multi-sheet evidence and human 
                 type: "output_text",
                 text:
                   request.text.format.name === "room_zones"
-                    ? JSON.stringify({ version: 1, roomZones: [], issues: [] })
+                    ? JSON.stringify({ version: 2, rooms: [], issues: [] })
                     : isDetail
                       ? detailValid
                         ? JSON.stringify(detailDraft)

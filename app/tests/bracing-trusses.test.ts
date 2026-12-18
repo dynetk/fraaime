@@ -739,3 +739,412 @@ test("invalid height produces a useful preview result; edited common height is m
   assert.equal(r.rooms[0].origin, "entered");
   assert.equal(r.model.trussZones![0].heightReview?.basis, "reviewer-entered");
 });
+
+test("a wall fit checks the original printed span and cross dimension, including rotated rooms", () => {
+  for (const rotation of [0, 90]) {
+    const m = fixture(),
+      z = zone({ rotation, confirmed: false, printedClearMm: { width: 3048 } });
+    support(m, { ...z, width: 3128 });
+    m.trussZones = [z];
+    const options = {
+      levelId: "L1",
+      zoneIds: ["Z"],
+      suggestedHeightMm: null,
+      overrides: {},
+    };
+    const blocked = previewRoomTrusses(m, options);
+    assert.equal(blocked.trussCount, 0);
+    assert.match(blocked.rooms[0].message, /drawing gives 120.0 in/);
+    assert.deepEqual(blocked.model, m);
+    z.printedClearMm = { width: 3128 - 25.4 };
+    const ok = previewRoomTrusses(m, options);
+    assert.equal(ok.ready, 1);
+    assert(ok.trussCount > 0);
+    assert.equal(
+      currentModelSnapshot(ok.model).framingQuantities!.trussCount,
+      ok.trussCount,
+    );
+    z.printedClearMm.depth = z.depth + 30;
+    assert.equal(previewRoomTrusses(m, options).ready, 0);
+  }
+});
+test("estimated heights stay separate from measured and floor heights and can be corrected in preview", () => {
+  const m = fixture(),
+    z = zone({ confirmed: false, heightEstimated: true });
+  support(m, z);
+  m.trussZones = [z];
+  const options = {
+    levelId: "L1",
+    zoneIds: ["Z"],
+    suggestedHeightMm: 3100,
+    overrides: {},
+  };
+  assert(individualHeightNeeded(z, m));
+  const estimate = previewRoomTrusses(m, options);
+  assert.equal(estimate.rooms[0].origin, "estimated");
+  assert.equal(estimate.rooms[0].heightMm, z.ceilingHeight);
+  assert.equal(estimate.ready, 1);
+  const corrected = previewRoomTrusses(m, {
+    ...options,
+    overrides: { Z: 2800 },
+  });
+  const saved = ModelSchema.parse(JSON.parse(JSON.stringify(corrected.model)));
+  assert.equal(corrected.rooms[0].origin, "entered");
+  assert.equal(saved.trussZones![0].ceilingHeight, 2800);
+  assert.equal(saved.trussZones![0].heightReview?.basis, "reviewer-entered");
+  assert(!individualHeightNeeded(saved.trussZones![0], saved));
+  assert.equal(z.ceilingHeight, 2743.2);
+  assert.equal(z.confirmed, false);
+  assert.equal(
+    previewRoomTrusses(m, { ...options, overrides: { Z: 0 } }).ready,
+    0,
+  );
+});
+
+test("previous room drafts use compiler evidence for estimates and rounded printed sizes", () => {
+  const m = fixture(),
+    z = zone({ confirmed: false });
+  support(m, z);
+  m.trussZones = [z];
+  const issue = {
+    id: "rooms-test-1",
+    severity: "warning" as const,
+    elementId: z.id,
+    resolved: false,
+    resolution: "",
+    message:
+      "Room: the ceiling height is a graphical estimate. Verify the local datum against a dimensioned section.",
+  };
+  m.issues = [issue];
+  assert(individualHeightNeeded(z, m));
+  m.issues.push({
+    ...issue,
+    id: "rooms-test-2",
+    message:
+      "Room: traced width 10.00 ft differs from printed clear width 9.70 ft. Correct walls/room against the source before confirmation.",
+  });
+  assert.throws(() => fitZoneToWallFaces(m, z), /drawing gives/);
+  m.issues[1].resolved = true;
+  assert.equal(fitZoneToWallFaces(m, z).width, z.width);
+});
+
+test("merging split rooms drops part dimensions and keeps estimates reviewable", async () => {
+  const { mergeRoomZones } = await import("../src/lib/trusses");
+  const m = fixture(),
+    z = zone({
+      confirmed: false,
+      printedClearMm: { width: 1524 },
+      width: 1524,
+    });
+  m.trussZones = [
+    { ...z, center: [-762, 0] },
+    { ...z, id: "east", center: [762, 0], heightEstimated: true },
+  ];
+  const merged = mergeRoomZones(m, z.id, "east");
+  const joined = merged.trussZones![0];
+  assert(individualHeightNeeded(joined, merged));
+  assert.equal(joined.printedClearMm?.width, undefined);
+  support(merged, joined);
+  assert.equal(fitZoneToWallFaces(merged, joined).width, 3048);
+});
+
+test("missing ends distinguish low walls, clipped corners and possible open seams without creating bearing", () => {
+  const m = fixture(),
+    z = zone();
+  support(m, z);
+  const w = m.walls.at(-1)!;
+  const h = w.height;
+  w.height = z.ceilingHeight - 200;
+  assert.throws(() => fitZoneToWallFaces(m, z), /wall top/);
+  w.height = h;
+  w.start[1] += 180;
+  assert.throws(() => fitZoneToWallFaces(m, z), /room corners/);
+  m.walls.pop();
+  m.trussZones = [z, zone({ id: "neighbor", center: [z.width, 0] })];
+  assert.throws(() => fitZoneToWallFaces(m, z), /open edge/);
+  assert.equal(modelTrusses(m).members.length, 0);
+});
+test("a short return stays excluded after a height review and reload", () => {
+  const m = fixture(),
+    z = zone({
+      inferred: true,
+      partialEnd: true,
+      heightReview: { basis: "reviewer-entered", note: "Verified height" },
+    });
+  support(m, z);
+  m.trussZones = [z];
+  assert.throws(() => fitZoneToWallFaces(m, z), /short return/);
+  assert.equal(modelTrusses(ModelSchema.parse(m)).members.length, 0);
+});
+
+test("fitting a room cannot expand into the open edge of an unconfirmed return", () => {
+  const m = fixture(),
+    z = zone({ width: 2900, confirmed: false });
+  support(m, zone());
+  m.trussZones = [
+    z,
+    zone({
+      id: "return",
+      center: [1950, 600],
+      width: 1000,
+      depth: 1300,
+      confirmed: false,
+      heightUnresolved: true,
+    }),
+  ];
+  assert.throws(() => fitZoneToWallFaces(m, z), /overlap an adjacent room/);
+  m.trussZones.pop();
+  assert.equal(fitZoneToWallFaces(m, z).width, 3048);
+});
+
+import { reconcileContinuousRooms } from "../src/lib/continuous-rooms";
+import { matchingHeightParts } from "../src/lib/truss-review";
+const trace = (p: Partial<Zone> = {}) =>
+  zone({
+    confirmed: false,
+    evidence: [
+      { sheet: "A", page: 1, planId: "p", region: null, note: "Test plan" },
+    ],
+    ...p,
+  });
+
+test("continuous room parts share one short-direction span without bearing on their join", () => {
+  const m = fixture();
+  const left = trace({ width: 1524, center: [-762, 0] }),
+    right = trace({ id: "right", width: 1524, center: [762, 0] });
+  m.trussZones = [left, right];
+  support(m, trace());
+  const joined = reconcileContinuousRooms(m);
+  assert.equal(joined.trussZones!.length, 1);
+  const z = joined.trussZones![0];
+  assert.equal(z.width, 3048);
+  assert.equal(z.spanAxis, "width");
+  assert.equal(modelTrusses(m).members.length, 0);
+  const p = previewRoomTrusses(m, {
+    levelId: "L1",
+    zoneIds: [z.id],
+    overrides: {},
+    suggestedHeightMm: null,
+  });
+  assert.equal(p.ready, 1);
+  assert.equal(unsupportedTrussEnds(p.model, p.model.trussZones![0]), 0);
+});
+
+test("gaps, conflicting dimensions, edited zones and ceiling steps never become a continuous room", () => {
+  for (const change of [
+    { center: [772, 0] as [number, number] },
+    { ceilingHeight: 2500 },
+    { heightUnresolved: true },
+    { confirmed: true },
+    { members: [] },
+    { printedClearMm: { width: 1900 } },
+    { roomId: "other" },
+    { heightEstimated: true },
+  ]) {
+    const m = fixture();
+    m.trussZones = [
+      trace({ width: 1524, center: [-762, 0] }),
+      trace({ id: "right", width: 1524, center: [762, 0], ...change }),
+    ];
+    support(m, trace());
+    const before = structuredClone(m);
+    assert.deepEqual(reconcileContinuousRooms(m), before);
+  }
+});
+
+test("partial coverage retains the full footprint and only uses original supported stations", () => {
+  const m = fixture(),
+    z = trace();
+  m.trussZones = [z];
+  support(m, z);
+  m.walls.at(-1)!.start[1] = -850;
+  const original = generateTrusses({ ...z, confirmed: true }).filter(
+    (x) => x.role === "bottom chord",
+  );
+  reconcileContinuousRooms(m);
+  const zones = m.trussZones!;
+  assert.equal(zones.length, 2);
+  assert.ok(
+    Math.abs(
+      zones.reduce((a, b) => a + b.width * b.depth, 0) - z.width * z.depth,
+    ) < 0.01,
+  );
+  assert.equal(zones[1].coverageBand, "remainder");
+  assert.equal(zones[0].coverageBand, "supported");
+  const preview = previewRoomTrusses(m, {
+    levelId: "L1",
+    zoneIds: zones.map((x) => x.id),
+    suggestedHeightMm: null,
+    overrides: {},
+  });
+  assert.equal(preview.ready, 1);
+  const saved = ModelSchema.parse(JSON.parse(JSON.stringify(preview.model)));
+  const chords = modelTrusses(saved).members.filter(
+    (x) => x.role === "bottom chord",
+  );
+  assert.ok(chords.length >= 2 && chords.length < original.length);
+  for (const c of chords)
+    assert.ok(
+      c.start[2] > -850 &&
+        original.some((o) => Math.abs(o.start[2] - c.start[2]) < 0.001),
+    );
+  assert.equal(modelTrusses(m).members.length, 0);
+});
+
+test("partial runs cannot override measured dimensions, clearance warnings or manual edits", () => {
+  for (const change of [
+    { heightUnresolved: true },
+    { members: [] },
+    { confirmed: true },
+    { partialEnd: true },
+    { printedClearMm: { depth: 4000 } },
+    { scaledClearMm: { width: 2900 } },
+  ]) {
+    const m = fixture(),
+      z = trace(change);
+    support(m, z);
+    m.walls.at(-1)!.start[1] = -850;
+    m.trussZones = [z];
+    const before = structuredClone(m);
+    assert.deepEqual(reconcileContinuousRooms(m), before);
+  }
+});
+
+test("verified height copying targets only matching parts of the same flat room", () => {
+  const m = fixture(),
+    z = trace({ heightEstimated: true });
+  m.roomMeasurements = [
+    {
+      levelId: "L1",
+      roomId: z.roomId,
+      label: "Study",
+      ceilingType: "flat",
+      ceilingHeightMm: z.ceilingHeight,
+      heightEstimated: true,
+      heightEvidence: [],
+      evidence: z.evidence,
+      note: "",
+      kind: "ceiling",
+      upperLevelId: null,
+      parts: [],
+    },
+  ];
+  m.trussZones = [
+    z,
+    ...[
+      {},
+      { roomId: "other" },
+      { levelId: "L2" },
+      { heightEstimated: false },
+      { ceilingHeight: 2210 },
+      { label: "WC" },
+      { confirmed: true },
+      { heightUnresolved: true },
+      { coverageBand: "remainder" as const },
+    ].map((q, i) => ({ ...z, id: "part" + i, ...q })),
+  ];
+  assert.deepEqual(
+    matchingHeightParts(m, z).map((q) => q.id),
+    ["part0"],
+  );
+  m.roomMeasurements[0].ceilingType = "variable";
+  assert.deepEqual(matchingHeightParts(m, z), []);
+});
+
+test("an apparent wall at a shared room edge cannot support a separate recess", () => {
+  const m = fixture();
+  const recess = trace({ width: 350, depth: 900 });
+  const rest = trace({
+    id: "rest",
+    width: 3000,
+    center: [1675, 0],
+    heightUnresolved: true,
+  });
+  m.trussZones = [recess, rest];
+  support(m, recess);
+  assert.doesNotThrow(() => fitZoneToWallFaces(m, recess));
+  reconcileContinuousRooms(m);
+  assert.equal(recess.partialEnd, true);
+  assert.throws(() => fitZoneToWallFaces(m, recess), /adjoining part/);
+  recess.confirmed = true;
+  assert.equal(modelTrusses(m).members.length, 0);
+});
+
+test("parallel stepped strips follow the full room direction only with matching height and wall contact", () => {
+  for (const mode of ["fit", "step", "seam", "edited", "no wall", "conflict"]) {
+    const m = fixture();
+    const piece = trace({
+      width: 900,
+      depth: 2100,
+      center: [-1500, 0],
+      ...(mode === "edited" ? { members: [] } : {}),
+      ...(mode === "conflict" ? { printedClearMm: { depth: 2450 } } : {}),
+    });
+    const main = trace({
+      id: "main",
+      width: 3000,
+      depth: 2400,
+      center: [mode === "seam" ? 460 : 450, 0],
+      ceilingHeight:
+        mode === "step" ? piece.ceilingHeight - 100 : piece.ceilingHeight,
+    });
+    m.trussZones = [piece, main];
+    if (mode !== "no wall") support(m, { ...piece, spanAxis: "depth" });
+    reconcileContinuousRooms(m);
+    assert.equal(piece.spanAxis, mode === "fit" ? "depth" : undefined, mode);
+    assert.equal(modelTrusses(m).members.length, 0);
+  }
+});
+test("a central field must be flanked to both outside stations before spanning between returns", () => {
+  for (const gap of [0, 200]) {
+    const m = fixture();
+    const core = trace({ width: 2000, depth: 3200, center: [0, 0] });
+    const wing = trace({
+      id: "left",
+      width: 1000,
+      depth: 5000,
+      center: [-1500, 0],
+    });
+    m.trussZones = [
+      core,
+      wing,
+      { ...wing, id: "right", center: [1500, 900 + gap] },
+    ];
+    support(m, { ...core, spanAxis: "depth" });
+    reconcileContinuousRooms(m);
+    assert.equal(core.spanAxis, gap ? undefined : "depth");
+  }
+});
+
+test("measured neighboring corners keep the union and never create a bearing edge", () => {
+  for (const shift of [0, 10]) {
+    const m = fixture();
+    const a = trace({
+      id: "a",
+      roomId: "a",
+      width: 1500,
+      depth: 1000,
+      center: [-1750, -1450],
+      printedClearMm: { depth: 1000 },
+    });
+    const b = trace({
+      id: "b",
+      roomId: "b",
+      width: 1000,
+      depth: 1000,
+      center: [-1500 + shift, 1328.8],
+      printedClearMm: { depth: 1000 },
+    });
+    m.trussZones = [trace(), a, b];
+    reconcileContinuousRooms(m);
+    assert.equal(m.trussZones.length, shift ? 3 : 4);
+    if (!shift) {
+      const [main, , , passage] = m.trussZones;
+      assert.equal(main.width, 2524);
+      assert.equal(passage.width, 524);
+      assert.equal(passage.depth, 1778.8);
+      assert(main.partialEnd && passage.partialEnd);
+      assert.equal(modelTrusses(m).members.length, 0);
+    }
+  }
+});

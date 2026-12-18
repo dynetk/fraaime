@@ -285,8 +285,8 @@ test("room-only durable workflow uses one paid call, retains saved shell, and re
               {
                 type: "output_text",
                 text: JSON.stringify({
-                  version: 1,
-                  roomZones: [],
+                  version: 2,
+                  rooms: [],
                   issues: [
                     { id: "pitch", message: "Pitched ceiling excluded." },
                   ],

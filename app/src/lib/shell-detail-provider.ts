@@ -1,7 +1,7 @@
 import { restrictRepairDraft, acceptRepair } from "./focused-repair";
 import OpenAI from "openai";
 import {
-  RoomResponseSchema,
+  RoomInventorySchema,
   compileRooms,
   ROOM_INSTRUCTIONS,
 } from "./room-extraction";
@@ -124,7 +124,7 @@ Cover enclosed footprints with supported roof planes including secondary wings. 
     text: {
       format: zodTextFormat(
         roomStage
-          ? RoomResponseSchema
+          ? RoomInventorySchema
           : openingStage
             ? OpeningResponseSchema
             : DetailResponseSchema,
@@ -146,6 +146,7 @@ export async function extractShellDetail(
   roomStage = false,
   preparedRequest?: OpenAI.Responses.ResponseCreateParamsNonStreaming,
   repairTargets?: string[],
+  preserveShell = false,
 ) {
   checkShellPages(pages);
   const client = new OpenAI({
@@ -235,7 +236,7 @@ export async function extractShellDetail(
         .join(""),
     );
     draft = roomStage
-      ? RoomResponseSchema.parse(raw)
+      ? RoomInventorySchema.parse(raw)
       : openingStage
         ? ShellDetailDraft.parse({
             roofs: [],
@@ -259,11 +260,12 @@ export async function extractShellDetail(
       );
     const candidate = roomStage
       ? compileRooms(
-          RoomResponseSchema.parse(draft),
+          RoomInventorySchema.parse(draft),
           base,
           baseDraft,
           pages,
           planId,
+          !preserveShell,
         )
       : compileShellDetail(
           ShellDetailDraft.parse(draft),
