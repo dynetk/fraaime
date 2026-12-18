@@ -55,6 +55,17 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
       .map((o) => [o.id, o.label || o.id]),
   );
   const dependent = new Map<string, Task>();
+  const retries = new Map<string, Task>();
+  for (const { source, prior, data } of coverage.placements.candidates) {
+    if (!prior) continue;
+    const pair = task(
+      "retry-" + prior.id,
+      "Check " + data.tag + " · two attempts to place one " + data.kind,
+    );
+    for (const o of [source, prior])
+      retries.set((o.label || o.id) + ": " + o.reason, pair);
+  }
+  const printedRooms = new Map<string, { axis: string; target: number }[]>();
   const gapTags = new Set(coverage.gaps.map((g) => g.tag));
   const gapObservations = new Set<string>();
   for (const o of model.unresolvedObservations ?? []) {
@@ -80,6 +91,36 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
               missingLevels.get(levelId),
           ),
         );
+      if (
+        o.kind === "room-zone" &&
+        o.reason.startsWith("Room crosses the floor boundary") &&
+        raw?.label === o.label &&
+        !byId.has(o.id)
+      ) {
+        for (const [axis, measurement] of [
+          ["width", raw.clearWidth],
+          ["depth", raw.clearDepth],
+        ] as const) {
+          if (
+            measurement?.estimated === false &&
+            Number.isFinite(measurement.valueMm) &&
+            measurement.valueMm > 0 &&
+            Array.isArray(measurement.evidence) &&
+            measurement.evidence.some(
+              (e: { planId: string; page: number }) =>
+                e?.planId &&
+                o.evidence.some(
+                  (a) => a.planId === e.planId && a.page === e.page,
+                ),
+            )
+          ) {
+            printedRooms.set(o.id, [
+              ...(printedRooms.get(o.id) ?? []),
+              { axis, target: measurement.valueMm },
+            ]);
+          }
+        }
+      }
       if (o.kind !== "opening" || typeof raw?.tag !== "string") continue;
       const tag = raw.tag.trim().toUpperCase();
       if (coverage.gaps.some((g) => g.tag === tag && g.kind === raw.kind))
@@ -122,6 +163,30 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
     )
       return history("live-schedule");
     if (i.severity === "error") return;
+    if (/^opening-review-\d+$/.test(i.id)) {
+      const gate =
+        /^([\w.-]+) is the driveway gate, [\d′″ .×-]+ in the rendered schedule\. It has no enclosed building wall host\.$/.exec(
+          t,
+        );
+      const shower =
+        /^([\w.-]+) and ([\w.-]+) are located shower enclosure swings, each scheduled [\d′″ .×-]+\. Neither has a supported framed wall host or a documented curb\/threshold height; retain them as shower-enclosure items, not partition cuts\.$/.exec(
+          t,
+        );
+      const scoped = (tags: string[], scope: string) =>
+        tags.every(
+          (tag) =>
+            coverage.rows.filter((r) => r.tag === tag).length === 1 &&
+            coverage.rows.some(
+              (r) => r.tag === tag && coverage.scopes.get(r.id) === scope,
+            ) &&
+            !coverage.conflicts.includes(tag.toUpperCase()),
+        );
+      if (
+        (gate && scoped(gate.slice(1), "site")) ||
+        (shower && scoped(shower.slice(1), "enclosure"))
+      )
+        return history("non-wall-scope", "information");
+    }
     if (
       i.id === "shell-review" &&
       model.detailProvenance &&
@@ -216,6 +281,20 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
   // grants review, resolves an issue, or substitutes for geometry validation.
   function route(i: Issue): Task | undefined {
     const t = i.message;
+    if (retries.has(t)) return retries.get(t);
+    const dim = printedDimension(i);
+    if (
+      dim &&
+      printedRooms
+        .get(i.elementId!)
+        ?.some(
+          (p) => p.axis === dim.axis && Math.abs(p.target - dim.target) < 1.53,
+        )
+    )
+      return task(
+        "room-outlines",
+        "Resolve room outlines and dimension conflicts",
+      );
     if (dependent.has(t)) return dependent.get(t);
     if (i.id === "live-schedule-dimensions")
       return task(
@@ -227,13 +306,28 @@ export function reviewRules(model: BuildingModel, coverage: Coverage) {
         "uncertain-openings",
         "Locate omitted openings and check schedule quantities",
       );
-    if (i.id === "live-schedule-wall" || gapObservations.has(t))
+    const missingSills =
+      /^([\w., -]+) (?:have|has) no reliable sill dimension in the supplied sheets; their vertical placement remains unresolved\.$/.exec(
+        t,
+      );
+    if (
+      i.id === "live-schedule-wall" ||
+      gapObservations.has(t) ||
+      (missingSills &&
+        missingSills[1]
+          .split(/, | and /)
+          .every((tag) =>
+            coverage.gaps.some((g) => g.kind === "window" && g.tag === tag),
+          ))
+    )
       return task("wall-openings", "Place the missing wall openings");
     if (i.severity === "error") return;
     const zone = byId.get(i.elementId ?? "");
     if (
       zone &&
-      ((i.id.startsWith("validation-") && t === roomReminder) ||
+      ((/^(faces|passage|steps?|band)-room-/.test(i.id) &&
+        i.id.endsWith("-" + zone.id)) ||
+        (i.id.startsWith("validation-") && t === roomReminder) ||
         (isRoom(i) &&
           (printedDimension(i) ||
             /: (ceiling height required\. The outline is retained|confirm the source dimensions and local ceiling datum; this candidate is unverified\.$)/.test(

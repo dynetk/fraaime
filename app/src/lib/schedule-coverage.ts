@@ -1,3 +1,4 @@
+import { placementSources } from "./placement-sources";
 import { validateModel, type BuildingModel } from "./model";
 
 type Row = NonNullable<BuildingModel["scheduleEntries"]>[number];
@@ -23,6 +24,27 @@ export function scheduleScope(row: Row): Scope {
     return "roof";
   if (row.kind === "door") {
     if (
+      row.evidence.length &&
+      !/\b(?:possible|unknown|verify|or|garage|entry|uncertain|not|wall)\b|[?\/]/i.test(
+        row.label,
+      )
+    ) {
+      if (
+        /^automated dual swing$/i.test(text) &&
+        /\bvehicular gate\b/i.test(row.label)
+      )
+        return "site";
+      if (
+        /^swing gate$/i.test(text) &&
+        /\bgate\b/i.test(row.label) &&
+        row.evidence.some((e) =>
+          /not an enclosed shell opening|site gate|fence gate/i.test(e.note),
+        )
+      )
+        return "site";
+      if (/^shower swing$/i.test(text)) return "enclosure";
+    }
+    if (
       /\b(vehicular|driveway|site|fence|hog[- ]wire|garden|pedestrian) gates?\b/i.test(
         text,
       )
@@ -46,7 +68,8 @@ export function scheduleCoverage(
     validation.filter((v) => v.severity === "error").map((v) => v.elementId),
   );
   const scopes = new Map<string, Scope>();
-  const rows = model.scheduleEntries ?? [];
+  const placements = placementSources(model);
+  const rows = [...(model.scheduleEntries ?? []), ...placements.restored];
   const byTag = new Map<string, Row[]>();
   for (const row of rows) {
     const k = key(row);
@@ -116,6 +139,8 @@ export function scheduleCoverage(
       conflicts.push(tag);
   }
   return {
+    placements,
+    rows,
     scopes,
     gaps,
     uncertain,

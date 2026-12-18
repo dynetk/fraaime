@@ -1,3 +1,5 @@
+import { addWithheldPart } from "../src/lib/room-inventory";
+import { applyPlacement, placementPreviews } from "../src/lib/placement-review";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { blankModel, ModelSchema, type BuildingModel } from "../src/lib/model";
@@ -463,4 +465,261 @@ test("a bulk decision cannot silence conflicting source dimensions or a live sch
   );
   assert.deepEqual(active(result), active(m));
   assert(active(result).includes("live-schedule-wall"));
+});
+
+function withheld() {
+  const m = sample();
+  m.walls[0].id = "L-r0-w0";
+  const common = { tag: "P", kind: "door" };
+  const evidence = [{ ...base.evidence[0], note: "Schedule entry" }];
+  const size = (valueMm: number) => ({ valueMm, estimated: false, evidence });
+  const original = {
+    ...common,
+    levelId: "L",
+    wallIndex: 0,
+    ring: 0,
+    offsetFraction: 0.25,
+    width: { readings: [size(900)] },
+    height: { readings: [size(2100)] },
+  };
+  const retry = {
+    ...common,
+    replacesOpeningId: "initial",
+    wallId: m.walls[0].id,
+    width: size(900),
+    height: size(2100),
+    operation: "Swing",
+    sill: { valueMm: 0, estimated: true },
+  };
+  m.unresolvedObservations = [
+    {
+      id: "initial",
+      label: "P",
+      kind: "opening",
+      reason: "Insufficient wall",
+      evidence,
+      raw: JSON.stringify(original),
+    },
+    {
+      id: "later",
+      label: "Entry",
+      kind: "opening",
+      reason: "Prior instance missing",
+      evidence,
+      raw: JSON.stringify(retry),
+    },
+  ];
+  m.issues = [
+    issue("shell-initial", "P: Insufficient wall"),
+    issue("opening-review-1", "Entry: Prior instance missing", "later"),
+  ];
+  return m;
+}
+test("same-instance retries restore an omitted schedule entry, with reversible placement only after verification", () => {
+  const m = withheld(),
+    copy = structuredClone(m),
+    f = modelFindings(m);
+  assert.equal(
+    f.actions.find((g) => g.key === "task:retry-initial")?.issues.length,
+    2,
+  );
+  assert.equal(f.coverage.missing, 1);
+  const [preview] = placementPreviews(m, f.coverage);
+  assert.equal(preview.opening.offset, 1000);
+  assert.equal(preview.estimatedSill, true);
+  assert.throws(() => applyPlacement(m, preview, " "), /Record/);
+  const next = applyPlacement(m, preview, "Plan and schedule checked");
+  assert.deepEqual(m, copy);
+  assert.equal(next.openings.length, 1);
+  assert.equal(next.scheduleEntries?.length, 1);
+  assert.equal(next.unresolvedObservations?.length, 0);
+  assert.equal(scheduleCoverage(next).missing, 0);
+  assert(next.issues.every((i) => i.resolved));
+  assert.throws(() => applyPlacement(next, preview, "Same door"), /changed/);
+  m.walls[0].height = 2000;
+  assert.throws(() => applyPlacement(m, preview, "Low wall"), /changed/);
+});
+test("duplicate tags, unsupported dimensions, manual wall framing and unknown sills cannot produce placements", () => {
+  for (const mutate of [
+    (m: BuildingModel) =>
+      m.unresolvedObservations!.push({
+        ...m.unresolvedObservations![0],
+        id: "third",
+      }),
+    (m: BuildingModel) => {
+      m.unresolvedObservations![1].raw =
+        m.unresolvedObservations![1].raw.replace(
+          '"valueMm":900',
+          '"valueMm":930',
+        );
+    },
+    (m: BuildingModel) => {
+      m.unresolvedObservations![1].raw =
+        m.unresolvedObservations![1].raw.replace(
+          '"valueMm":0',
+          '"valueMm":null',
+        );
+    },
+    (m: BuildingModel) => {
+      m.unresolvedObservations![1].evidence = [
+        { ...base.evidence[0], planId: "other" },
+      ];
+    },
+    (m: BuildingModel) => {
+      m.framingAssemblies = [
+        { wallId: m.walls[0].id, spacing: 406.4, componentIds: [] },
+      ];
+    },
+    (m: BuildingModel) => {
+      m.scheduleEntries = [
+        { ...row("P"), kind: "door", tagRole: "type", quantity: 2 },
+      ];
+    },
+    (m: BuildingModel) => {
+      m.openings = [{ ...opening, wallId: m.walls[0].id, offset: 1500 }];
+    },
+  ]) {
+    const m = withheld();
+    mutate(m);
+    assert.equal(placementPreviews(m, scheduleCoverage(m)).length, 0);
+  }
+});
+test("non-wall scope requires agreement and automatically reopens when the evidence changes", () => {
+  const m = sample();
+  const gate = {
+    ...row("G", "Automated dual swing"),
+    kind: "door" as const,
+    label: "Type A vehicular gate",
+  };
+  m.scheduleEntries = [gate];
+  m.issues = [
+    issue(
+      "opening-review-1",
+      "G is the driveway gate, 12′-0″ × 6′-0″ in the rendered schedule. It has no enclosed building wall host.",
+    ),
+  ];
+  const refreshed = refreshFindings(m);
+  assert.equal(modelFindings(refreshed).actions.length, 0);
+  refreshed.scheduleEntries![0].operation = "Garage door";
+  assert.equal(modelFindings(refreshed).coverage.missing, 1);
+  assert(
+    modelFindings(refreshed).actions.some((g) =>
+      g.issues.some((i) => i.id === "opening-review-1"),
+    ),
+  );
+  assert.equal(
+    scheduleScope({ ...gate, operation: "Swing gate", label: "Side gate" }),
+    "wall",
+  );
+  assert.equal(
+    scheduleScope({ ...gate, operation: "Shower swing", label: "Type F" }),
+    "enclosure",
+  );
+  assert.equal(
+    scheduleScope({
+      ...gate,
+      operation: "Shower swing",
+      label: "Possible wall door",
+    }),
+    "wall",
+  );
+});
+test("a printed conflict on a withheld outline stays visible in its boundary review", () => {
+  const m = sample(),
+    label = "Entry",
+    id = "room-a";
+  const why = "Room crosses the floor boundary or a void.";
+  m.unresolvedObservations = [
+    {
+      label,
+      id,
+      kind: "room-zone",
+      evidence: base.evidence,
+      reason: why,
+      raw: JSON.stringify({
+        label,
+        clearWidth: {
+          valueMm: 3048,
+          estimated: false,
+          evidence: base.evidence,
+        },
+      }),
+    },
+  ];
+  m.issues = [
+    issue("rooms-a-1", label + ": " + why),
+    issue(
+      "rooms-a-2",
+      label +
+        ": traced width 9.10 ft differs from printed clear width 10.00 ft. Correct walls/room against the source before confirmation.",
+      id,
+    ),
+  ];
+  const f = modelFindings(m);
+  assert.equal(f.actions[0].key, "task:room-outlines");
+  assert.equal(f.actions[0].issues.length, 2);
+  assert.deepEqual(
+    recordReview(m, f.actions[0].key, ["rooms-a-2"], "guess"),
+    m,
+  );
+  m.unresolvedObservations[0].raw = "{}";
+  assert.equal(modelFindings(m).actions.length, 2);
+});
+
+test("a printed part can be restored only inside its floor, leaving support and height for review", () => {
+  const m = sample(),
+    label = "Study — Alcove",
+    id = "part";
+  const part = {
+    label: "Alcove",
+    widthMm: 1500,
+    depthMm: 1300,
+    evidence: base.evidence,
+  };
+  const raw = { label, levelId: "L", roomId: "S", kind: "ceiling" as const };
+  m.roomMeasurements = [
+    {
+      ...raw,
+      label: "Study",
+      parts: [part],
+      ceilingType: "flat",
+      ceilingHeightMm: null,
+      heightEstimated: false,
+      heightEvidence: [],
+      evidence: base.evidence,
+      note: "",
+      upperLevelId: null,
+    },
+  ];
+  m.unresolvedObservations = [
+    {
+      id,
+      kind: "room-zone",
+      label,
+      reason: "Room crosses the floor boundary or a void.",
+      raw: JSON.stringify(raw),
+      evidence: base.evidence,
+    },
+  ];
+  const draft = {
+    center: [0, 0] as [number, number],
+    width: 1500,
+    depth: 1300,
+    rotation: 0,
+  };
+  assert.throws(
+    () => addWithheldPart(m, id, { ...draft, center: [2960, 0] }, "Plan"),
+    /floor edge/,
+  );
+  assert.throws(
+    () => addWithheldPart(m, id, { ...draft, depth: 1100 }, "Plan"),
+    /printed/,
+  );
+  const next = addWithheldPart(m, id, draft, "Plan");
+  assert.equal(next.trussZones?.[0].confirmed, false);
+  assert.equal(next.trussZones?.[0].heightUnresolved, true);
+  assert.equal(modelTrusses(next).members.length, 0);
+  assert.equal(next.unresolvedObservations?.length, 0);
+  assert.equal(m.unresolvedObservations?.length, 1);
+  assert.throws(() => addWithheldPart(next, id, draft, "Plan"), /source/);
 });

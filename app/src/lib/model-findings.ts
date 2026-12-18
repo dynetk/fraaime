@@ -24,6 +24,7 @@ function classification(i: Finding): {
     i.finding &&
     [
       "live-schedule",
+      "non-wall-scope",
       "detailed-shell",
       "applied-wall-correction",
       "roof-coverage",

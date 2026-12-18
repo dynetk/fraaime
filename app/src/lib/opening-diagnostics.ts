@@ -34,7 +34,7 @@ export function openingDiagnostics(
     const candidate =
       observationsForTag?.length === 1 ? observationsForTag[0] : undefined;
     const wall = model.walls.find((w) => w.id === candidate?.wallId);
-    const rows = model.scheduleEntries?.filter(
+    const rows = coverage.rows.filter(
       (r) => r.kind === g.kind && r.tag.trim().toUpperCase() === g.tag,
     );
     const row = rows?.length === 1 ? rows[0] : undefined;

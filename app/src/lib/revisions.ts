@@ -1,3 +1,4 @@
+import { questions } from "./clarifications";
 import { BuildingModel, ModelSchema, validateModel } from "./model";
 import { Database, uid, now, audit } from "./db";
 import { HttpError } from "./access";
@@ -30,6 +31,11 @@ export async function saveRevision(
       [projectId],
     );
     if (!rows[0]) throw new HttpError(404, "Project missing");
+    if (reviewed && (await questions(tx, projectId)).some((q) => !q.closed))
+      throw new HttpError(
+        409,
+        "Close outstanding customer questions before marking reviewed.",
+      );
     if (rows[0].head_id !== baseId)
       throw new HttpError(
         409,

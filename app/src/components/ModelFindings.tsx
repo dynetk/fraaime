@@ -15,6 +15,10 @@ import {
 } from "@/lib/room-dimensions";
 import { openingDiagnostics } from "@/lib/opening-diagnostics";
 import { roomName } from "@/lib/truss-review";
+import PlacementReview, { type SourceLink } from "./PlacementReview";
+import { placementPreviews, tagSuggestions } from "@/lib/placement-review";
+import { withheldPart, addWithheldPart } from "@/lib/room-inventory";
+import { formatFeet } from "@/lib/model";
 import TrussHeightReview from "./TrussHeightReview";
 
 export default function ModelFindings({
@@ -23,6 +27,7 @@ export default function ModelFindings({
   onResolve,
   onInspect,
   onReopen,
+  onSource,
   onSchedule,
   onChange,
   onError,
@@ -32,12 +37,20 @@ export default function ModelFindings({
   onResolve: Resolve;
   onInspect: (id: string) => void;
   onReopen: (index: number) => void;
+  onSource: SourceLink;
   onSchedule: () => void;
   onChange: (model: BuildingModel) => void;
   onError: (message: string) => void;
 }) {
   const fits = useMemo(() => roomFits(model), [model]);
   const { coverage, actions } = review;
+  const previews = useMemo(
+    () => placementPreviews(model, coverage),
+    [model, coverage],
+  );
+  const automatic = review.records.filter(
+    (i) => !i.resolved && i.finding?.kind === "superseded",
+  );
   const diagnostics = useMemo(
     () => openingDiagnostics(model, coverage),
     [model, coverage],
@@ -83,6 +96,154 @@ export default function ModelFindings({
             {reviewPriority(group) === 2 && " · Trusses & roof"}
           </small>
         </summary>
+        {group.key === "task:schedule-conflicts" &&
+          tagSuggestions(
+            model,
+            coverage,
+            group.issues.map((i) => i.message),
+          ).map(({ opening, other }) => (
+            <p key={opening.id}>
+              Suggested plan tag <strong>{opening.tag}</strong> matches the
+              schedule and elevation width of {formatFeet(opening.width)}. The
+              alternate tag {other} is placed elsewhere. Verify both against the
+              drawings.
+              <button onClick={() => onInspect(opening.id)}>
+                Inspect {opening.tag}
+              </button>
+              {opening.evidence.map((e, n) => (
+                <button key={n} onClick={() => onSource(e)}>
+                  {e.sheet || "Page " + e.page}
+                </button>
+              ))}
+            </p>
+          ))}
+        {group.key === "task:room-outlines" &&
+          review.observations.map((o) => {
+            const dims = group.issues
+              .filter((i) => i.elementId === o.id)
+              .map(printedDimension)
+              .filter(Boolean);
+            if (!dims.length || o.kind !== "room-zone") return null;
+            const part = withheldPart(model, o.id)?.part;
+            return (
+              <div key={o.id} className="review-note">
+                <strong>{o.label}</strong> · printed{" "}
+                {dims
+                  .map((d) => d!.axis + " " + formatFeet(d!.target))
+                  .join(", ")}
+                {o.evidence.map((e, n) => (
+                  <button key={n} onClick={() => onSource(e)}>
+                    {e.sheet || "Page " + e.page}
+                  </button>
+                ))}
+                {part && (
+                  <details>
+                    <summary>Correct outline using printed dimensions</summary>
+                    <p>
+                      Enter the center from the model in feet. Check neighboring
+                      walls first. This adds an unconfirmed zone. Trusses still
+                      require height and support checks.
+                    </p>
+                    <form
+                      className="review-confirm"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const data = new FormData(e.currentTarget),
+                          mm = (k: string) => Number(data.get(k)) * 304.8;
+                        try {
+                          onChange(
+                            addWithheldPart(
+                              model,
+                              o.id,
+                              {
+                                center: [mm("x"), mm("z")],
+                                width: mm("width"),
+                                depth: mm("depth"),
+                                rotation: Number(data.get("rotation")),
+                              },
+                              String(data.get("note") ?? ""),
+                            ),
+                          );
+                        } catch (error) {
+                          onError((error as Error).message);
+                        }
+                      }}
+                    >
+                      <label>
+                        Center X · ft
+                        <input name="x" type="number" required step="any" />
+                      </label>
+                      <label>
+                        Center Z · ft
+                        <input name="z" type="number" required step="any" />
+                      </label>
+                      <label>
+                        Width · ft
+                        <input
+                          name="width"
+                          type="number"
+                          min="0.33"
+                          required
+                          step="any"
+                          defaultValue={
+                            part.widthMm
+                              ? Number((part.widthMm / 304.8).toFixed(6))
+                              : undefined
+                          }
+                        />
+                      </label>
+                      <label>
+                        Depth · ft
+                        <input
+                          name="depth"
+                          type="number"
+                          min="0.33"
+                          required
+                          step="any"
+                          defaultValue={
+                            part.depthMm
+                              ? Number((part.depthMm / 304.8).toFixed(6))
+                              : undefined
+                          }
+                        />
+                      </label>
+                      <label>
+                        Rotation · degrees
+                        <input
+                          name="rotation"
+                          type="number"
+                          step="any"
+                          defaultValue={0}
+                          required
+                        />
+                      </label>
+                      <label>
+                        Source checked
+                        <input name="note" required />
+                      </label>
+                      <button>Add unconfirmed zone</button>
+                    </form>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        {previews
+          .filter((p) =>
+            p.sources.length === 2
+              ? group.key === "task:retry-" + p.sources[1].id
+              : group.key === "task:wall-openings",
+          )
+          .map((p) => (
+            <PlacementReview
+              key={JSON.stringify(p.opening)}
+              model={model}
+              preview={p}
+              onSource={onSource}
+              onChange={onChange}
+              onError={onError}
+            />
+          ))}
         {group.key === "task:wall-openings" && (
           <>
             <p>
@@ -95,7 +256,12 @@ export default function ModelFindings({
                   {g.tag}
                   {g.missing > 1 ? " × " + g.missing : ""}
                 </strong>{" "}
-                · {g.reason}
+                ·{" "}
+                {previews.some(
+                  (p) => p.sources.length === 2 && p.opening.tag === g.tag,
+                )
+                  ? "See the separate placement preview for this tag"
+                  : g.reason}
                 {g.width ? " · " + Math.round(g.width) + " mm wide" : ""}{" "}
                 {g.wallId && (
                   <button onClick={() => onInspect(g.wallId!)}>
@@ -201,7 +367,34 @@ export default function ModelFindings({
   };
   return (
     <>
-      <h3>{actions.length} open review groups</h3>
+      <details className="review-task">
+        <summary>
+          1 · Automatic checks · {automatic.length} earlier findings superseded
+        </summary>
+        <p>
+          Checked against the current model. Source notes stay in the finding
+          history. Proposed changes require estimator verification.
+        </p>
+        {!!coverage.site.length && (
+          <p>Site gates excluded from wall cuts · {coverage.site.join(", ")}</p>
+        )}
+        {!!coverage.enclosure.length && (
+          <p>
+            Shower doors excluded from wall cuts ·{" "}
+            {coverage.enclosure.join(", ")}
+          </p>
+        )}
+        {coverage.placements.restored.map((r) => (
+          <p key={r.id}>
+            Recovered schedule entry · {r.tag} · {formatFeet(r.width!)} ×{" "}
+            {formatFeet(r.height!)} · placement pending
+          </p>
+        ))}
+        {automatic.map((i, n) => (
+          <p key={n}>{i.message}</p>
+        ))}
+      </details>
+      <h3>2 · Estimator review · {actions.length} open review groups</h3>
       <p>
         {coverage.missing} missing scheduled wall openings ·{" "}
         {review.missingRoomHeights} missing room heights ·{" "}

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { timingSafeEqual } from "node:crypto";
 import { actor, projectAccess } from "@/lib/auth";
-import { HttpError } from "@/lib/access";
+import { clarify, questions } from "@/lib/clarifications";
+import { permitted, HttpError } from "@/lib/access";
 import { route, json } from "@/lib/http";
 import { database, audit, uid, now } from "@/lib/db";
 import { localMode, limit, required } from "@/lib/config";
@@ -173,6 +174,10 @@ const handler = route(async (r) => {
           [id],
         );
         await tx.query("UPDATE projects SET head_id=NULL WHERE id=$1", [id]);
+        await tx.query(
+          "DELETE FROM audit WHERE project_id=$1 AND action='review.question'",
+          [id],
+        );
         await tx.query("DELETE FROM revisions WHERE project_id=$1", [id]);
         await tx.query("DELETE FROM jobs WHERE project_id=$1", [id]);
         await tx.query(
@@ -183,6 +188,8 @@ const handler = route(async (r) => {
       });
       return Response.json({ ok: true });
     }
+    if (action === "clarifications" && r.method === "POST")
+      return Response.json(await clarify(db, id, user, await json(r)));
     if (action === "members" && r.method === "POST") {
       const b = z
         .object({ email: z.email(), role: z.enum(["reviewer", "customer"]) })
@@ -229,7 +236,7 @@ const handler = route(async (r) => {
       );
     }
     if (r.method === "GET") {
-      const [plans, jobs, revisions, members] = await Promise.all([
+      const [plans, jobs, revisions, members, threads] = await Promise.all([
         db.query(
           "SELECT id,filename,size_bytes,manifest,created_at FROM plans WHERE project_id=$1 ORDER BY created_at DESC",
           [id],
@@ -245,8 +252,18 @@ const handler = route(async (r) => {
         db.query("SELECT email,role FROM memberships WHERE project_id=$1", [
           id,
         ]),
+        questions(db, id),
       ]);
       return Response.json({
+        canReview: permitted(
+          user,
+          project.owner_email,
+          "membership" in project
+            ? (project.membership as string | null)
+            : null,
+          "review",
+        ),
+        questions: threads,
         project,
         plans: plans.rows,
         jobs: jobs.rows,

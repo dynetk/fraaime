@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useDialog } from "./useDialog";
+import CustomerQuestions from "./CustomerQuestions";
+import type { Question } from "@/lib/clarifications";
 import ModelFindings from "./ModelFindings";
 import { modelFindings, recordReview } from "@/lib/model-findings";
 import Brand from "./Brand";
@@ -73,6 +75,8 @@ async function api<T = any>(
 }
 type Project = { id: string; name: string; head_id: string | null };
 type Detail = {
+  canReview: boolean;
+  questions: Question[];
   project: Project;
   plans: {
     id: string;
@@ -608,6 +612,44 @@ export default function Studio() {
       />
     </label>
   );
+  const [inviteRole, setInviteRole] = useState("customer");
+  const [memberRole, setMemberRole] = useState("customer");
+  const canReview =
+    detail?.canReview ??
+    (session?.user.role === "admin" || session?.user.role === "reviewer");
+  const questions = detail?.questions ?? [];
+  const pendingQuestions = questions.filter((q) => !q.closed);
+  const toAnswer = pendingQuestions.filter((q) => !q.answer).length;
+  const questionAction = async (
+    action: "ask" | "answer" | "close",
+    id?: string,
+  ) => {
+    const text =
+      action === "close"
+        ? await confirm("Close this question for everyone on this project?")
+        : await prompt(
+            action === "ask"
+              ? "Question for the customer · visible to all project members"
+              : "Your answer · visible to all project members",
+          );
+    if (!text) return;
+    await run(async () => {
+      await api("projects/" + projectId + "/clarifications", "POST", {
+        action,
+        id,
+        text,
+        revisionId: viewedRevision,
+      });
+      await refresh();
+      setNotice(
+        action === "close"
+          ? "Question closed."
+          : action === "answer"
+            ? "Answer saved."
+            : "Question posted in this project.",
+      );
+    });
+  };
   const reviewSummary = useMemo(() => modelFindings(model), [model]),
     unresolved = reviewSummary.actions,
     validation = reviewSummary.validation,
@@ -659,26 +701,38 @@ export default function Studio() {
             Human judgment stays in the loop.
           </div>
           {session?.user.role === "admin" && (
-            <button
-              className="quiet"
-              onClick={async () => {
-                const email = await prompt(
-                  "Email to allow into the pilot (any email provider)",
-                );
-                if (email)
-                  run(async () => {
-                    await api("invitations", "POST", {
-                      email,
-                      role: "reviewer",
+            <>
+              <label>
+                Pilot role
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value)}
+                >
+                  <option value="customer">Customer</option>
+                  <option value="reviewer">Estimator</option>
+                </select>
+              </label>
+              <button
+                className="quiet"
+                onClick={async () => {
+                  const email = await prompt(
+                    "Email to allow into the pilot (any email provider)",
+                  );
+                  if (email)
+                    run(async () => {
+                      await api("invitations", "POST", {
+                        email,
+                        role: inviteRole,
+                      });
+                      setNotice(
+                        "Pilot access granted. Share the application URL; they can sign in using Google or an email verification code.",
+                      );
                     });
-                    setNotice(
-                      "Pilot access granted. Share the application URL; they can sign in using Google or an email verification code.",
-                    );
-                  });
-              }}
-            >
-              Grant pilot access
-            </button>
+                }}
+              >
+                Grant pilot access
+              </button>
+            </>
           )}
         </aside>
         <main>
@@ -825,7 +879,9 @@ export default function Studio() {
                             ? "Opening schedule"
                             : t === "estimate"
                               ? "Estimate"
-                              : `Review (${unresolved.length})`}
+                              : canReview
+                                ? `Review (${unresolved.length})`
+                                : `Questions (${toAnswer})`}
                   </button>
                 ))}
                 <span>
@@ -859,12 +915,20 @@ export default function Studio() {
               {tab === "model" && (
                 <>
                   <p className="fineprint">
-                    Automatically modeled · {reviewSummary.actions.length}{" "}
-                    review groups · {reviewSummary.assumptions.length} shared
-                    assumptions.{" "}
-                    <button onClick={() => setTab("review")}>
-                      View model completeness
-                    </button>
+                    {canReview ? (
+                      <>
+                        Automatically modeled · {reviewSummary.actions.length}{" "}
+                        review groups · {reviewSummary.assumptions.length}{" "}
+                        shared assumptions.{" "}
+                        <button onClick={() => setTab("review")}>
+                          View model completeness
+                        </button>
+                      </>
+                    ) : (
+                      <button onClick={() => setTab("review")}>
+                        Questions for you ({toAnswer})
+                      </button>
+                    )}
                   </p>
                   <div className="framing-controls">
                     <div
@@ -1944,7 +2008,7 @@ export default function Studio() {
                     Dimensions reflect this model revision. Check source
                     evidence before relying on them.
                   </p>
-                  {!!model.scheduleEntries?.length && (
+                  {!!reviewSummary.coverage.rows.length && (
                     <>
                       <h3>Source schedule rows</h3>
                       <p>
@@ -1964,9 +2028,14 @@ export default function Studio() {
                             </tr>
                           </thead>
                           <tbody>
-                            {model.scheduleEntries.map((o) => (
+                            {reviewSummary.coverage.rows.map((o) => (
                               <tr key={o.id}>
-                                <td>{o.tag}</td>
+                                <td>
+                                  {o.tag}{" "}
+                                  {reviewSummary.coverage.placements.restored.includes(
+                                    o,
+                                  ) && "· Recovered, verify"}
+                                </td>
                                 <td>
                                   {o.kind} / {o.tagRole}
                                 </td>
@@ -2061,115 +2130,150 @@ export default function Studio() {
               )}
               {tab === "review" && (
                 <section className="panel">
-                  <h2>Model completeness and assumptions</h2>
-                  <p>
-                    The model uses labeled assumptions where drawings leave
-                    visual details open. Remaining geometry problems are listed
-                    below. Human review is recorded separately.
-                  </p>
-                  <ModelFindings
-                    model={model}
-                    review={reviewSummary}
-                    onChange={change}
-                    onError={setError}
-                    onSchedule={() => setTab("schedule")}
-                    onReopen={(index) => {
-                      const next = structuredClone(model);
-                      const issue = next.issues[index];
-                      if (issue) {
-                        issue.resolved = false;
-                        issue.resolution = "";
-                        change(next);
-                      }
-                    }}
-                    onInspect={(id) => {
-                      setFraming(true);
-                      setSelected(id);
-                      setTab("model");
-                    }}
-                    onResolve={(key, ids, reason) => {
-                      change(recordReview(model, key, ids, reason));
-                    }}
-                  />
-                  <h3>
-                    Drawing scales ·{" "}
-                    {model.calibrations.filter((c) => !c.confirmed).length} to
-                    verify
-                  </h3>
-                  {!model.calibrations.length && (
-                    <p className="fineprint">
-                      No extracted calibrations. Manually added and imported
-                      demo geometry remain illustrative.
-                    </p>
-                  )}
-                  {model.calibrations.map((c, i) => (
-                    <div className="issue" key={i}>
-                      <b>Page {c.page}</b>
-                      <p>
-                        {c.dimensionText} · {c.mmPerPoint ?? "Unknown"} mm / PDF
-                        point
-                      </p>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={c.confirmed}
-                          onChange={(e) => {
-                            const next = structuredClone(model);
-                            next.calibrations[i].confirmed = e.target.checked;
+                  <h2>Project review</h2>
+                  {canReview && (
+                    <>
+                      <button
+                        onClick={() =>
+                          document
+                            .getElementById("customer-questions")
+                            ?.scrollIntoView()
+                        }
+                      >
+                        Customer questions · {pendingQuestions.length} open ·{" "}
+                        {pendingQuestions.length - toAnswer} answered
+                      </button>
+                      <ModelFindings
+                        key={projectId + (viewedRevision ?? "draft")}
+                        onSource={(e) =>
+                          setSource({
+                            planId: e.planId,
+                            page: e.page,
+                            region: e.region,
+                          })
+                        }
+                        model={model}
+                        review={reviewSummary}
+                        onChange={change}
+                        onError={setError}
+                        onSchedule={() => setTab("schedule")}
+                        onReopen={(index) => {
+                          const next = structuredClone(model);
+                          const issue = next.issues[index];
+                          if (issue) {
+                            issue.resolved = false;
+                            issue.resolution = "";
                             change(next);
-                          }}
-                        />{" "}
-                        I checked this drawing scale against a dimension
-                      </label>
-                    </div>
-                  ))}
-                  {!!reviewSummary.observations.length && (
-                    <details>
-                      <summary>
-                        Source drawings for {reviewSummary.observations.length}{" "}
-                        withheld elements
-                      </summary>
-                      <p>
-                        These observations are retained but are not drawn. Check
-                        their source before adding or correcting model geometry.
-                      </p>
-                      {reviewSummary.observations.map((o, index) => (
-                        <details className="issue" key={`${o.id}-${index}`}>
+                          }
+                        }}
+                        onInspect={(id) => {
+                          setFraming(true);
+                          setSelected(id);
+                          setTab("model");
+                        }}
+                        onResolve={(key, ids, reason) => {
+                          change(recordReview(model, key, ids, reason));
+                        }}
+                      />
+                      <h3>
+                        Drawing scales ·{" "}
+                        {model.calibrations.filter((c) => !c.confirmed).length}{" "}
+                        to verify
+                      </h3>
+                      {!model.calibrations.length && (
+                        <p className="fineprint">
+                          No extracted calibrations. Manually added and imported
+                          demo geometry remain illustrative.
+                        </p>
+                      )}
+                      {model.calibrations.map((c, i) => (
+                        <div className="issue" key={i}>
+                          <b>Page {c.page}</b>
+                          <p>
+                            {c.dimensionText} · {c.mmPerPoint ?? "Unknown"} mm /
+                            PDF point
+                          </p>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={c.confirmed}
+                              onChange={(e) => {
+                                const next = structuredClone(model);
+                                next.calibrations[i].confirmed =
+                                  e.target.checked;
+                                change(next);
+                              }}
+                            />{" "}
+                            I checked this drawing scale against a dimension
+                          </label>
+                        </div>
+                      ))}
+                      {!!reviewSummary.observations.length && (
+                        <details>
                           <summary>
-                            {o.label || o.id} · {o.kind}
+                            Source drawings for{" "}
+                            {reviewSummary.observations.length} withheld
+                            elements
                           </summary>
-                          <p>{o.reason}</p>
-                          {o.evidence.map((e, i) => (
-                            <button
-                              key={i}
-                              onClick={() =>
-                                setSource({
-                                  planId: e.planId,
-                                  page: e.page,
-                                  region: e.region,
-                                })
-                              }
-                            >
-                              View {e.sheet || `page ${e.page}`}
-                            </button>
+                          <p>
+                            These observations are retained but are not drawn.
+                            Check their source before adding or correcting model
+                            geometry.
+                          </p>
+                          {reviewSummary.observations.map((o, index) => (
+                            <details className="issue" key={`${o.id}-${index}`}>
+                              <summary>
+                                {o.label || o.id} · {o.kind}
+                              </summary>
+                              <p>{o.reason}</p>
+                              {o.evidence.map((e, i) => (
+                                <button
+                                  key={i}
+                                  onClick={() =>
+                                    setSource({
+                                      planId: e.planId,
+                                      page: e.page,
+                                      region: e.region,
+                                    })
+                                  }
+                                >
+                                  View {e.sheet || `page ${e.page}`}
+                                </button>
+                              ))}
+                            </details>
                           ))}
                         </details>
-                      ))}
-                    </details>
+                      )}
+                      <button
+                        className="primary"
+                        disabled={
+                          busy ||
+                          hasErrors ||
+                          unresolved.length > 0 ||
+                          model.calibrations.some((c) => !c.confirmed) ||
+                          pendingQuestions.length > 0
+                        }
+                        onClick={() => save(true)}
+                      >
+                        Save as reviewed
+                      </button>
+                    </>
                   )}
-                  <button
-                    className="primary"
-                    disabled={
-                      busy ||
-                      hasErrors ||
-                      unresolved.length > 0 ||
-                      model.calibrations.some((c) => !c.confirmed) ||
-                      session?.user.role === "customer"
-                    }
-                    onClick={() => save(true)}
-                  >
-                    Save as reviewed
-                  </button>
+                  <div id="customer-questions">
+                    <CustomerQuestions
+                      questions={questions}
+                      canReview={canReview}
+                      busy={busy || (dirty && canReview)}
+                      revision={viewedRevision}
+                      onAction={questionAction}
+                    />
+                    {canReview && (!viewedRevision || dirty) && (
+                      <p>
+                        Save changes before posting a question about this
+                        revision.
+                      </p>
+                    )}
+                  </div>
                 </section>
               )}
               <section className="revision-bar">
@@ -2195,6 +2299,16 @@ export default function Studio() {
                     ))}
                   </select>
                 </label>
+                <label>
+                  Project role
+                  <select
+                    value={memberRole}
+                    onChange={(e) => setMemberRole(e.target.value)}
+                  >
+                    <option value="customer">Customer</option>
+                    <option value="reviewer">Estimator</option>
+                  </select>
+                </label>
                 <button
                   onClick={() =>
                     run(async () => {
@@ -2204,7 +2318,7 @@ export default function Studio() {
                       if (email) {
                         await api(`projects/${projectId}/members`, "POST", {
                           email,
-                          role: "reviewer",
+                          role: memberRole,
                         });
                         await refresh();
                         setNotice("Project access granted.");

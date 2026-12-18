@@ -166,3 +166,13 @@ Choose a sofa, queen bed, dining table, chair, or floor lamp, then click the map
 `furniture` is optional model metadata (up to 200 catalog instances, coordinates in millimeters). It round-trips through revisions and JSON export and is excluded from AI extraction, framing, and estimates. Old models need no migration. Removing a floor removes its furniture. The structural renderer, PDF processing, authentication, and database schema are unchanged.
 
 The walkthrough uses local procedural oak, plaster, and fabric textures, rounded furniture with cushions and trim, a reflection environment, and bounded lamp shadows. These finishes are presentation defaults, not extracted product specifications. Texture and reflection resources are released when rebuilding the view; static shadow maps refresh when lighting or furniture changes.
+
+## Three levels of project review
+
+1. **Automatic checks** run against the current draft, including existing saved projects. The history retains superseded notes. Explicit site gates and shower enclosures stay outside wall framing. When two passes identify the same missing opening on the same wall and cite the same schedule dimensions, the schedule can display a recovered row for verification.
+2. **Estimator review** groups observations about the same unresolved work and keeps corrections ahead of confirmations. Open a placement preview to compare the highlighted opening with existing openings and the linked sheets. Check the jambs, conflicting dimensions and threshold before recording a verification note and adding an opening. Undo or save the edit as a revision. Restored room outlines start unconfirmed. Printed dimensions alone cannot establish wall support or truss eligibility.
+3. **Customer clarification** is an in-app conversation shared with project members. Save the draft and choose **Ask customer** to post a specific decision. Customers see unanswered questions in their Questions tab. An estimator checks the reply, updates the model if necessary, and closes the question. All outstanding questions must be closed before saving as reviewed. Answers and closures cannot approve geometry. There are no email notifications.
+
+Use **Pilot role** when granting pilot access and **Project role** when sharing with an invited user. Both selectors default to Customer. A shared estimator needs the reviewer role at both levels. Administrators and reviewer project owners retain their existing review access. The role controls the review workflow and leaves existing editing permissions unchanged.
+
+Questions use project-scoped audit events and reference a saved revision. Deleting the project removes the question text. This workflow requires no schema migration, PDF worker update, or new AI call.
