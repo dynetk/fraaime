@@ -121,7 +121,7 @@ export default function ModelViewer(props: Props) {
     };
     const draw = () => {
       clear();
-      drawModel(root, objects, latest.current);
+      drawModel(root, objects, { ...latest.current, openingGuides: true });
       select();
     };
     const view = () => {

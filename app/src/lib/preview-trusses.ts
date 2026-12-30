@@ -1,6 +1,7 @@
 import { concreteSlabLevels, isSlabFraming } from "./concrete-slab";
 import type { BuildingModel } from "./model";
-import { polygonSpans, roofHeight } from "./framing";
+import { roofOpenings } from "./roof-openings";
+import { polygonSpans, roofHeight, type FrameLine } from "./framing";
 import {
   insideRing,
   openWebTruss,
@@ -91,6 +92,44 @@ export function manualTruss(c: Component) {
   );
 }
 
+// A centerline scan misses holes that touch only the side of a truss.
+// Project the portion of every hole edge within the member's width onto
+// the span. Together with the centerline cuts this covers even concave
+// holes and very narrow openings between the center and the outer face.
+function roofSpans(rings: number[][][], stations: number[]) {
+  const holes = rings.slice(1);
+  const result: FrameLine[] = [];
+  for (const x of stations) {
+    const cuts: number[][] = [];
+    const left = x - TRUSS_WIDTH / 2,
+      right = x + TRUSS_WIDTH / 2;
+    for (const hole of holes)
+      for (let i = 0; i < hole.length; i++) {
+        let a = hole[i],
+          b = hole[(i + 1) % hole.length];
+        if (a[0] > b[0]) [a, b] = [b, a];
+        if (b[0] <= left + 1e-6 || a[0] >= right - 1e-6) continue;
+        const at = (v: number) =>
+          a[1] + ((b[1] - a[1]) * (v - a[0])) / (b[0] - a[0]);
+        const start = a[0] < left ? at(left) : a[1],
+          end = b[0] > right ? at(right) : b[1];
+        if (start !== end)
+          cuts.push([Math.min(start, end), Math.max(start, end)]);
+      }
+    cuts.sort((a, b) => a[0] - b[0]);
+    for (const { start, end } of polygonSpans(rings, [x])) {
+      let cursor = start[1];
+      for (const [a, b] of cuts) {
+        if (a >= end[1]) break;
+        if (a > cursor) result.push({ start: [x, cursor], end: [x, a] });
+        cursor = Math.max(cursor, b);
+      }
+      if (cursor < end[1]) result.push({ start: [x, cursor], end });
+    }
+  }
+  return result;
+}
+
 // Surface layouts are illustrative. They never create confirmed room zones.
 export function surfaceTrusses(
   model: BuildingModel,
@@ -104,9 +143,11 @@ export function surfaceTrusses(
   const plan = (p: number[]) => [p[0], roof ? p[2] : p[1]];
   const outline = (roof ? surface.vertices : surface.outline).map(plan);
   if (outline.length < 3) return [];
-  const holes = (surface.voids ?? [])
-    .filter((h) => h.length >= 3)
-    .map((h) => h.map(plan));
+  const holes = roof
+    ? roofOpenings(model, surface).map((o) => o.frame ?? o.ring)
+    : (surface.voids ?? [])
+        .filter((h) => h.length >= 3)
+        .map((h) => h.map(plan));
   const extent = (axis: number) => {
     const values = outline.map((p) => p[axis]);
     return Math.max(...values) - Math.min(...values);
@@ -133,7 +174,10 @@ export function surfaceTrusses(
     const [x, z] = axes(p);
     return [x, elevation(x, z), z];
   };
-  const spans = polygonSpans(rings, stations).map((l) => ({
+  const spans = (roof && holes.length ? roofSpans : polygonSpans)(
+    rings,
+    stations,
+  ).map((l) => ({
     start: world(l.start),
     end: world(l.end),
   }));

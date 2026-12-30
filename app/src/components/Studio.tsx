@@ -20,6 +20,7 @@ import {
   type ProcessingJob as Job,
 } from "@/lib/processing-jobs";
 import EstimatePanel from "./EstimatePanel";
+import { roofOpenings } from "@/lib/roof-openings";
 import { modelTrusses, generateTrusses } from "@/lib/trusses";
 import TrussPanel, { TrussSelection } from "./TrussPanel";
 import PanelConnections from "./PanelConnections";
@@ -473,7 +474,7 @@ export default function Studio() {
       } else if (e.key === "w") setMode("translate");
       else if (e.key === "e") setMode("rotate");
       else if (e.key === "r") setMode("scale");
-      else if (e.key === "Delete" && selected)
+      else if (e.key === "Delete" && selected && !skylight)
         change(removeElement(model, selected));
     };
     window.addEventListener("keydown", key);
@@ -604,6 +605,33 @@ export default function Studio() {
     change(result.model);
     setSelected(result.id);
   };
+  const skylights = useMemo(
+    () =>
+      model.roofs.flatMap((r) =>
+        roofOpenings(model, r).filter((o) => o.skylight),
+      ),
+    [model],
+  );
+  const skylight = skylights.find((o) => o.id === selected);
+  const selectElement = (id: string) => {
+    const opening = skylights.find((o) => o.id === id);
+    if (opening) {
+      setRoofVisible(true);
+      if (levelId && levelId !== opening.roof.levelId)
+        setLevelId(opening.roof.levelId);
+    }
+    setSelected(id || null);
+  };
+  const skylightOptions = (roofId?: string) =>
+    skylights
+      .filter((o) => !roofId || o.roof.id === roofId)
+      .map((o) => (
+        <option key={o.id} value={o.id}>
+          {o.label}
+          {o.tags.length ? " · " + o.tags.join(" / ") : ""}
+          {model.roofs.length > 1 ? " · " + o.roof.label : ""}
+        </option>
+      ));
   const trussElements = useMemo(
     () => (model.trussZones ?? []).flatMap((z) => generateTrusses(z)),
     [model],
@@ -1375,17 +1403,58 @@ export default function Studio() {
                         }}
                       />
                       <div className="viewport-caption">
-                        Select an element, then drag its handles. W move · E
-                        rotate · R resize
+                        {skylight
+                          ? skylight.label + " · " + skylight.tags.join(" / ")
+                          : "Select an element, then drag its handles. W move · E rotate · R resize"}
                       </div>
                     </div>
                     <aside className="inspector">
                       <div className="section-label">
-                        {element || selectedTruss
+                        {element || selectedTruss || skylight
                           ? "SELECTED ELEMENT"
                           : "MODEL INSPECTOR"}
                       </div>
-                      {selectedTruss && selected ? (
+                      {skylight && skylight.size ? (
+                        <>
+                          <h3>{skylight.label}</h3>
+                          <select
+                            aria-label="Inspect skylight"
+                            value={skylight.id}
+                            onChange={(e) => selectElement(e.target.value)}
+                          >
+                            {skylightOptions()}
+                          </select>
+                          <p>
+                            <strong>Modeled opening</strong>
+                            <br />
+                            {formatFeet(skylight.size.width)} ×{" "}
+                            {formatFeet(skylight.size.depth)}
+                          </p>
+                          <p>
+                            <strong>Schedule matches by size</strong>
+                            <br />
+                            {skylight.tags.join(" / ") || "Untagged skylight"}
+                          </p>
+                          <p className="fineprint">
+                            {skylight.tags.length > 1
+                              ? "Several tags fit. Check the roof plan to identify this opening."
+                              : "Inferred from dimensions. Verify the tag on the roof plan."}{" "}
+                            The opening moves with its roof. Perimeter framing
+                            is illustrative and excluded from pricing.
+                          </p>
+                          <p>{skylight.roof.label}</p>
+                          <div className="actions">
+                            <button
+                              onClick={() => setSelected(skylight.roof.id)}
+                            >
+                              Select roof
+                            </button>
+                            <button onClick={() => setSelected(null)}>
+                              Deselect
+                            </button>
+                          </div>
+                        </>
+                      ) : selectedTruss && selected ? (
                         <TrussSelection
                           model={model}
                           selected={selected}
@@ -1399,6 +1468,13 @@ export default function Studio() {
                             Select a wall, opening, floor, or component to edit
                             its dimensions and placement.
                           </p>
+                          {skylights.length > 0 && (
+                            <p>
+                              {skylights.length} likely skylight
+                              {skylights.length === 1 ? "" : "s"}. Select a blue
+                              opening to inspect it.
+                            </p>
+                          )}
                           <div className="stats">
                             <b>{model.walls.length}</b> walls{" "}
                             <b>{model.openings.length}</b> openings
@@ -1417,9 +1493,14 @@ export default function Studio() {
                           <select
                             aria-label="Select model element"
                             value=""
-                            onChange={(e) => setSelected(e.target.value)}
+                            onChange={(e) => selectElement(e.target.value)}
                           >
                             <option value="">Choose an element…</option>
+                            {skylights.length > 0 && (
+                              <optgroup label="Skylights · possible schedule tags">
+                                {skylightOptions()}
+                              </optgroup>
+                            )}
                             {[
                               ...model.levels,
                               ...model.walls,
@@ -1435,6 +1516,22 @@ export default function Studio() {
                         </>
                       ) : (
                         <>
+                          {"vertices" in element &&
+                            skylights.some((o) => o.roof.id === element.id) && (
+                              <label className="field">
+                                Skylights
+                                <select
+                                  aria-label="Skylights"
+                                  value=""
+                                  onChange={(e) =>
+                                    selectElement(e.target.value)
+                                  }
+                                >
+                                  <option value="">Inspect a skylight…</option>
+                                  {skylightOptions(element.id)}
+                                </select>
+                              </label>
+                            )}
                           {"approximation" in element &&
                           element.approximation ? (
                             <p className="fineprint">

@@ -7,12 +7,14 @@ import {
   roofAssemblyDepth,
   surfaceTrusses,
 } from "./preview-trusses";
+import { roofOpenings } from "./roof-openings";
 import { MEMBER_FACE } from "./framing-constants";
 import { modelWallFraming, polygonFraming, roofHeight } from "./framing";
 import {
   modelTrusses,
   zoneOutline,
   withoutTrussCoverage,
+  TRUSS_DEPTH,
   TRUSS_WIDTH,
 } from "./trusses";
 
@@ -40,6 +42,7 @@ export function drawModel(
     spacing: number;
     levelId: string;
     roofVisible: boolean;
+    openingGuides?: boolean;
   },
 ) {
   const m = p.model;
@@ -72,13 +75,13 @@ export function drawModel(
   };
   const memberLines = (
     g: THREE.Group,
-    lines: { start: number[]; end: number[] }[],
+    lines: { start: number[]; end: number[]; plumbEnds?: boolean }[],
     color: string,
     trussWidth?: number,
   ) => {
     // Vertical webs use the preceding chord's plane.
     let side = new THREE.Vector3(0, 0, 1);
-    const matrices = lines.flatMap(({ start, end }) => {
+    const matrices = lines.flatMap(({ start, end, plumbEnds }) => {
       const a = new THREE.Vector3(
         ...(start as [number, number, number]),
       ).multiplyScalar(0.001);
@@ -91,19 +94,22 @@ export function drawModel(
       direction.normalize();
       if (Math.hypot(direction.x, direction.z) > 1e-6)
         side = new THREE.Vector3(-direction.z, 0, direction.x).normalize();
-      const up = new THREE.Vector3().crossVectors(side, direction).normalize();
+      // A pitched chord needs a vertical end face against the opening.
+      // A pure rotation would project its lower or upper edge past the cut.
+      const up = plumbEnds
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3().crossVectors(side, direction).normalize();
       return [
-        new THREE.Matrix4().compose(
-          a.add(b).multiplyScalar(0.5),
-          new THREE.Quaternion().setFromRotationMatrix(
-            new THREE.Matrix4().makeBasis(direction, up, side),
-          ),
-          new THREE.Vector3(
-            distance,
-            trussWidth ? MEMBER_FACE / 1000 : 0.15,
-            (trussWidth ?? 38) / 1000,
-          ),
-        ),
+        new THREE.Matrix4()
+          .makeBasis(direction, up, side)
+          .scale(
+            new THREE.Vector3(
+              distance,
+              trussWidth ? MEMBER_FACE / 1000 : 0.15,
+              (trussWidth ?? 38) / 1000,
+            ),
+          )
+          .setPosition(a.add(b).multiplyScalar(0.5)),
       ];
     });
     members(g, matrices, color);
@@ -160,6 +166,7 @@ export function drawModel(
     memberLines(
       g,
       surfaceTrusses(m, surface, p.spacing).map((line) => ({
+        plumbEnds: line.role === "bottom chord" || line.role === "top chord",
         start: local(line.start),
         end: local(line.end),
       })),
@@ -535,23 +542,13 @@ export function drawModel(
         cx = r.vertices.reduce((s, v) => s + v[0], 0) / r.vertices.length,
         cz = r.vertices.reduce((s, v) => s + v[2], 0) / r.vertices.length;
       g.position.set(cx / 1000, 0, cz / 1000);
-      if (p.framing && r.surface !== "roof-deck") {
-        drawSurface(g, r);
-        continue;
-      }
       const depth = roofAssemblyDepth(m, r);
-      const mat = material("#79787d");
-      if (depth) {
-        // Extrude vertically, then shear both faces to follow the traced pitch.
-        const local = ([x, , z]: number[]) =>
-          new THREE.Vector2((x - cx) / 1000, (cz - z) / 1000);
-        const shape = new THREE.Shape(r.vertices.map(local));
-        for (const hole of r.voids ?? [])
-          shape.holes.push(new THREE.Path(hole.map(local)));
-        const geo = new THREE.ExtrudeGeometry(shape, {
-          depth: depth / 1000,
-          bevelEnabled: false,
-        });
+      const base = p.framing ? -depth : 0;
+      const height = depth || TRUSS_DEPTH;
+      const local = ([x, z]: number[]) =>
+        new THREE.Vector2((x - cx) / 1000, (cz - z) / 1000);
+      // Shear vertically so the shell, guide and perimeter all follow the same slope.
+      const onPlane = (geo: THREE.BufferGeometry, offset: number) => {
         geo.rotateX(-Math.PI / 2);
         const pos = geo.getAttribute("position");
         for (let i = 0; i < pos.count; i++) {
@@ -560,10 +557,64 @@ export function drawModel(
             cx + pos.getX(i) * 1000,
             cz + pos.getZ(i) * 1000,
           );
-          pos.setY(i, pos.getY(i) + (top - depth) / 1000);
+          pos.setY(i, pos.getY(i) + (top + offset) / 1000);
         }
         geo.computeVertexNormals();
-        g.add(new THREE.Mesh(geo, mat));
+        return geo;
+      };
+      const extrude = (shape: THREE.Shape, thickness: number, offset: number) =>
+        onPlane(
+          new THREE.ExtrudeGeometry(shape, {
+            depth: thickness / 1000,
+            bevelEnabled: false,
+          }),
+          offset,
+        );
+      for (const opening of roofOpenings(m, r)) {
+        if (!opening.skylight) continue;
+        const selected = p.selected === opening.id;
+        const inner = opening.ring.map(local);
+        if (p.framing && opening.frame) {
+          const shape = new THREE.Shape(opening.frame.map(local));
+          shape.holes.push(new THREE.Path(inner));
+          const perimeter = new THREE.Mesh(
+            extrude(shape, height, base),
+            steel(selected ? "#fff895" : "#207a78"),
+          );
+          perimeter.userData.elementId = opening.id;
+          g.add(perimeter);
+        }
+        // Select through the clear opening without exporting a cap or adding
+        // an independently movable object to the transform controls.
+        if (p.openingGuides) {
+          const guide = new THREE.Mesh(
+            onPlane(
+              new THREE.ShapeGeometry(new THREE.Shape(inner)),
+              p.framing ? base + height : 0,
+            ),
+            new THREE.MeshBasicMaterial({
+              color: selected ? "#ffbc17" : "#24a7b2",
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: selected ? 0.85 : 0.32,
+              depthWrite: false,
+            }),
+          );
+          guide.userData.elementId = opening.id;
+          g.add(guide);
+        }
+      }
+      if (p.framing && r.surface !== "roof-deck") {
+        drawSurface(g, r);
+        continue;
+      }
+      const mat = material("#79787d");
+      if (depth) {
+        const project = ([x, , z]: number[]) => local([x, z]);
+        const shape = new THREE.Shape(r.vertices.map(project));
+        for (const hole of r.voids ?? [])
+          shape.holes.push(new THREE.Path(hole.map(project)));
+        g.add(new THREE.Mesh(extrude(shape, depth, -depth), mat));
         continue;
       }
       const allRoofPoints = [...r.vertices, ...(r.voids ?? []).flat()];
