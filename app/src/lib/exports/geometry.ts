@@ -79,7 +79,10 @@ export function exportParts(model: BuildingModel, framing: boolean) {
               );
             // The viewer draws both sides of roof surfaces. CAD readers use
             // winding to choose the outside, so point the top faces upward.
-            if (category === "Roof") {
+            if (
+              category === "Roof" &&
+              !(geometry instanceof THREE.ExtrudeGeometry)
+            ) {
               const [p, q, r] = [points[a], points[b], points[c]];
               if (
                 (q[0] - p[0]) * (r[1] - p[1]) <

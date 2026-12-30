@@ -1,5 +1,10 @@
 import { concreteSlabLevels, isSlabFraming } from "./concrete-slab";
-import { isUpperFloor, manualTruss, surfaceTrusses } from "./preview-trusses";
+import {
+  isUpperFloor,
+  manualTruss,
+  roofAssemblyDepth,
+  surfaceTrusses,
+} from "./preview-trusses";
 import { modelFindings } from "./model-findings";
 import {
   legacyFramingArea,
@@ -222,9 +227,22 @@ export function buildEstimate(
   if (settings.includeRoofFraming)
     for (const roof of model.roofs) {
       if (roof.surface === "roof-deck") continue;
+      // Clip the installation area against room zones at the same elevation
+      // as the preview spans, including the edges of any openings.
+      const depth = roofAssemblyDepth(model, roof);
+      const underside = (ring: number[][]) =>
+        depth ? ring.map(([x, y, z]) => [x, y - depth, z]) : ring;
       roofArea +=
-        legacyFramingArea(model, roof.vertices, roof.voids ?? []) / SF;
-      addPreview(roof, "roof", surfaceTrusses(model, roof, settings.spacingMm));
+        legacyFramingArea(
+          model,
+          underside(roof.vertices),
+          (roof.voids ?? []).map(underside),
+        ) / SF;
+      addPreview(
+        roof,
+        "roof",
+        surfaceTrusses(model, roof, settings.spacingMm, depth),
+      );
     }
   const trusses = modelTrusses(model);
   for (const member of trusses.members)

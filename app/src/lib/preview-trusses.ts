@@ -2,10 +2,12 @@ import { concreteSlabLevels, isSlabFraming } from "./concrete-slab";
 import type { BuildingModel } from "./model";
 import { polygonSpans, roofHeight } from "./framing";
 import {
+  insideRing,
   openWebTruss,
   trussPositions,
   TRUSS_DEPTH,
   TRUSS_WIDTH,
+  WALL_FACE_TOLERANCE,
   withoutTrussCoverage,
   type Member,
 } from "./trusses";
@@ -13,6 +15,67 @@ import {
 type Level = BuildingModel["levels"][number];
 type Roof = BuildingModel["roofs"][number];
 type Component = BuildingModel["components"][number];
+
+// Traced vertices can describe the finished surface instead of the wall top.
+// Infer a vertical depth only when the exterior profiles agree across the
+// plane. A single eave line cannot establish the slope of the underside.
+export function roofAssemblyDepth(model: BuildingModel, roof: Roof) {
+  if (roof.surface === "roof-deck" || (!roof.surface && !roof.evidence.length))
+    return 0;
+  const level = model.levels.find((l) => l.id === roof.levelId);
+  if (!level) return 0;
+  const plan = ([x, , z]: number[]) => [x, z];
+  const outline = roof.vertices.map(plan);
+  const holes = (roof.voids ?? []).map((h) => h.map(plan));
+  const height = (x: number, z: number) => roofHeight(roof.vertices, x, z);
+  if (
+    roof.vertices.some(
+      ([x, y, z]) => Math.abs(y - height(x, z)) > WALL_FACE_TOLERANCE,
+    )
+  )
+    return 0;
+
+  let min = Infinity,
+    max = -Infinity;
+  let a: number[] | undefined, b: number[] | undefined;
+  let spansPlane = false;
+  for (const wall of model.walls) {
+    if (wall.levelId !== level.id || wall.role === "interior") continue;
+    const profile = wall.topProfile ?? [
+      [0, wall.height],
+      [1, wall.height],
+    ];
+    for (const [t, top] of profile) {
+      const x = wall.start[0] + t * (wall.end[0] - wall.start[0]);
+      const z = wall.start[1] + t * (wall.end[1] - wall.start[1]);
+      const p = [x, z];
+      if (!insideRing(p, outline) || holes.some((h) => insideRing(p, h)))
+        continue;
+      const gap = height(x, z) - level.elevation - top;
+      min = Math.min(min, gap);
+      max = Math.max(max, gap);
+      if (max - min > WALL_FACE_TOLERANCE) return 0;
+      if (!a) a = p;
+      else if (!b) {
+        if (Math.hypot(x - a[0], z - a[1]) > WALL_FACE_TOLERANCE) b = p;
+      } else {
+        const dx = b[0] - a[0],
+          dz = b[1] - a[1];
+        if (
+          Math.abs(dx * (z - a[1]) - dz * (x - a[0])) >
+          WALL_FACE_TOLERANCE * Math.hypot(dx, dz)
+        )
+          spansPlane = true;
+      }
+    }
+  }
+  const depth = (min + max) / 2;
+  return spansPlane &&
+    depth >= 100 &&
+    depth <= TRUSS_DEPTH + WALL_FACE_TOLERANCE
+    ? Math.min(depth, TRUSS_DEPTH)
+    : 0;
+}
 
 export function isUpperFloor(model: BuildingModel, level: Level) {
   return model.levels.some((other) => other.elevation < level.elevation);
@@ -33,6 +96,7 @@ export function surfaceTrusses(
   model: BuildingModel,
   surface: Level | Roof,
   spacing: number,
+  roofDepth = "vertices" in surface ? roofAssemblyDepth(model, surface) : 0,
 ): Member[] {
   const roof = "vertices" in surface;
   if (roof ? surface.surface === "roof-deck" : !isUpperFloor(model, surface))
@@ -54,7 +118,7 @@ export function surfaceTrusses(
       "Divide floor or roof spans over 100 m before previewing trusses.",
     );
   const elevation = (x: number, z: number) =>
-    roof ? roofHeight(surface.vertices, x, z) : surface.elevation;
+    roof ? roofHeight(surface.vertices, x, z) - roofDepth : surface.elevation;
   // Follow the dominant fall on pitched planes and the shorter axis on flat ones.
   const [x, z] = outline[0];
   const dx = Math.abs(elevation(x + 1, z) - elevation(x, z));
@@ -88,7 +152,8 @@ export function surfaceTrusses(
   const gap =
     !roof && below ? surface.elevation - (below.elevation + below.height) : 0;
   // Fit a modeled interstory space without changing either story's datum.
-  const trussDepth = gap >= 100 ? Math.min(gap, TRUSS_DEPTH) : TRUSS_DEPTH;
+  const trussDepth =
+    roofDepth || (gap >= 100 ? Math.min(gap, TRUSS_DEPTH) : TRUSS_DEPTH);
   const offset = roof ? 0 : -trussDepth;
   const slab = concreteSlabLevels(model);
   const manual = model.components.filter(

@@ -53,7 +53,7 @@ export function zonesOverlap(a: Zone, b: Zone) {
     }
   return true;
 }
-function insideRing(p: number[], ring: number[][]) {
+export function insideRing(p: number[], ring: number[][]) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[j],

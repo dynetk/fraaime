@@ -1,9 +1,14 @@
 import * as THREE from "three";
 import { BuildingModel, wallPieces, length } from "./model";
 import { concreteSlabLevels, isSlabFraming } from "./concrete-slab";
-import { isUpperFloor, manualTruss, surfaceTrusses } from "./preview-trusses";
+import {
+  isUpperFloor,
+  manualTruss,
+  roofAssemblyDepth,
+  surfaceTrusses,
+} from "./preview-trusses";
 import { MEMBER_FACE } from "./framing-constants";
-import { modelWallFraming, polygonFraming } from "./framing";
+import { modelWallFraming, polygonFraming, roofHeight } from "./framing";
 import {
   modelTrusses,
   zoneOutline,
@@ -534,6 +539,33 @@ export function drawModel(
         drawSurface(g, r);
         continue;
       }
+      const depth = roofAssemblyDepth(m, r);
+      const mat = material("#79787d");
+      if (depth) {
+        // Extrude vertically, then shear both faces to follow the traced pitch.
+        const local = ([x, , z]: number[]) =>
+          new THREE.Vector2((x - cx) / 1000, (cz - z) / 1000);
+        const shape = new THREE.Shape(r.vertices.map(local));
+        for (const hole of r.voids ?? [])
+          shape.holes.push(new THREE.Path(hole.map(local)));
+        const geo = new THREE.ExtrudeGeometry(shape, {
+          depth: depth / 1000,
+          bevelEnabled: false,
+        });
+        geo.rotateX(-Math.PI / 2);
+        const pos = geo.getAttribute("position");
+        for (let i = 0; i < pos.count; i++) {
+          const top = roofHeight(
+            r.vertices,
+            cx + pos.getX(i) * 1000,
+            cz + pos.getZ(i) * 1000,
+          );
+          pos.setY(i, pos.getY(i) + (top - depth) / 1000);
+        }
+        geo.computeVertexNormals();
+        g.add(new THREE.Mesh(geo, mat));
+        continue;
+      }
       const allRoofPoints = [...r.vertices, ...(r.voids ?? []).flat()];
       const triangles = THREE.ShapeUtils.triangulateShape(
           r.vertices.map((v) => new THREE.Vector2(v[0], v[2])),
@@ -554,7 +586,6 @@ export function drawModel(
         new THREE.Float32BufferAttribute(vertices, 3),
       );
       geo.computeVertexNormals();
-      const mat = material("#79787d");
       mat.side = THREE.DoubleSide;
       g.add(new THREE.Mesh(geo, mat));
     }
