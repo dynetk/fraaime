@@ -137,6 +137,7 @@ export default function Studio() {
       {},
     ),
     [source, setSource] = useState<{
+      tag?: string;
       planId: string;
       page: number;
       region?: number[] | null;
@@ -612,6 +613,57 @@ export default function Studio() {
       ),
     [model],
   );
+  const linkedCount = skylights.filter((o) => o.match).length;
+  const needsTags =
+    !dirty && skylights.some((o) => !o.roof.skylightMatches?.length);
+  const [matching, setMatching] = useState(false);
+  // Older drafts can lack PDF word positions. Read the saved revision's
+  // evidence in the background without starting a job or creating an edit.
+  useEffect(() => {
+    if (!projectId || !viewedRevision || !needsTags) {
+      setMatching(false);
+      return;
+    }
+    const revision = editorVersion.current;
+    const controller = new AbortController();
+    setMatching(true);
+    api<
+      {
+        roofId: string;
+        matches: BuildingModel["roofs"][number]["skylightMatches"];
+      }[]
+    >(
+      "projects/" +
+        projectId +
+        "/skylights?revision=" +
+        encodeURIComponent(viewedRevision),
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then((links) => {
+        if (
+          controller.signal.aborted ||
+          revision !== editorVersion.current ||
+          !links.length
+        )
+          return;
+        setModel((current) => ({
+          ...current,
+          roofs: current.roofs.map((roof) => {
+            const link = links.find((l) => l.roofId === roof.id);
+            return link ? { ...roof, skylightMatches: link.matches } : roof;
+          }),
+        }));
+      })
+      .catch(() => {
+        /* Leave the size candidates available for manual review. */
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMatching(false);
+      });
+    return () => controller.abort();
+  }, [projectId, viewedRevision, needsTags]);
   const skylight = skylights.find((o) => o.id === selected);
   const selectElement = (id: string) => {
     const opening = skylights.find((o) => o.id === id);
@@ -628,7 +680,7 @@ export default function Studio() {
       .map((o) => (
         <option key={o.id} value={o.id}>
           {o.label}
-          {o.tags.length ? " · " + o.tags.join(" / ") : ""}
+          {!o.match && o.tags.length ? " · " + o.tags.join(" / ") : ""}
           {model.roofs.length > 1 ? " · " + o.roof.label : ""}
         </option>
       ));
@@ -1404,7 +1456,9 @@ export default function Studio() {
                       />
                       <div className="viewport-caption">
                         {skylight
-                          ? skylight.label + " · " + skylight.tags.join(" / ")
+                          ? skylight.match
+                            ? skylight.label
+                            : skylight.label + " · " + skylight.tags.join(" / ")
                           : "Select an element, then drag its handles. W move · E rotate · R resize"}
                       </div>
                     </div>
@@ -1430,15 +1484,39 @@ export default function Studio() {
                             {formatFeet(skylight.size.width)} ×{" "}
                             {formatFeet(skylight.size.depth)}
                           </p>
-                          <p>
-                            <strong>Schedule matches by size</strong>
-                            <br />
-                            {skylight.tags.join(" / ") || "Untagged skylight"}
-                          </p>
+                          {skylight.match ? (
+                            <button
+                              className="evidence"
+                              onClick={() =>
+                                setSource({
+                                  ...skylight.match!.evidence,
+                                  tag: skylight.match!.tag,
+                                })
+                              }
+                            >
+                              View tag on{" "}
+                              {skylight.match.evidence.sheet || "roof plan"} ·
+                              page {skylight.match.evidence.page}
+                              <small>
+                                Matched by location and scheduled dimensions
+                              </small>
+                            </button>
+                          ) : (
+                            <>
+                              <p>
+                                <strong>Schedule matches by size</strong>
+                                <br />
+                                {skylight.tags.join(" / ") ||
+                                  "Untagged skylight"}
+                              </p>
+                              <p className="fineprint">
+                                {matching
+                                  ? "Checking the roof plan…"
+                                  : "Tag unconfirmed. Check the roof plan before choosing a schedule entry."}
+                              </p>
+                            </>
+                          )}
                           <p className="fineprint">
-                            {skylight.tags.length > 1
-                              ? "Several tags fit. Check the roof plan to identify this opening."
-                              : "Inferred from dimensions. Verify the tag on the roof plan."}{" "}
                             The opening moves with its roof. Perimeter framing
                             is illustrative and excluded from pricing.
                           </p>
@@ -1470,9 +1548,13 @@ export default function Studio() {
                           </p>
                           {skylights.length > 0 && (
                             <p>
-                              {skylights.length} likely skylight
-                              {skylights.length === 1 ? "" : "s"}. Select a blue
-                              opening to inspect it.
+                              {matching
+                                ? "Checking the roof plan…"
+                                : linkedCount +
+                                  " of " +
+                                  skylights.length +
+                                  " skylight tags matched to the roof plan."}{" "}
+                              Select a blue opening to inspect it.
                             </p>
                           )}
                           <div className="stats">
@@ -1497,7 +1579,7 @@ export default function Studio() {
                           >
                             <option value="">Choose an element…</option>
                             {skylights.length > 0 && (
-                              <optgroup label="Skylights · possible schedule tags">
+                              <optgroup label="Skylights">
                                 {skylightOptions()}
                               </optgroup>
                             )}
@@ -1860,6 +1942,9 @@ export default function Studio() {
                                   if (e)
                                     (next[key] as unknown[]).push({
                                       ...e,
+                                      ...("vertices" in e
+                                        ? { skylightMatches: undefined }
+                                        : {}),
                                       id: newId,
                                       label: e.label + " copy",
                                     });
@@ -2744,14 +2829,16 @@ export default function Studio() {
             />
             {source.region && (
               <div
-                className="region"
+                className={source.tag ? "region tag-region" : "region"}
                 style={{
                   left: source.region[0] * 100 + "%",
                   top: source.region[1] * 100 + "%",
                   width: (source.region[2] - source.region[0]) * 100 + "%",
                   height: (source.region[3] - source.region[1]) * 100 + "%",
                 }}
-              />
+              >
+                {source.tag && <strong>{source.tag}</strong>}
+              </div>
             )}
           </div>
         </div>

@@ -697,6 +697,23 @@ td button {
   background: #fff89555;
   pointer-events: none;
 }
+.tag-region {
+  border: none;
+  background: transparent;
+  outline: 2px solid var(--brown-green);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 4px #fff89599;
+}
+.tag-region strong {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--brown-green);
+  color: white;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
 .setup {
   max-width: 700px;
   margin: 100px auto;

@@ -323,6 +323,16 @@ export const ModelSchema = ExtractionModelSchema.extend({
   roofs: z
     .array(
       Roof.extend({
+        skylightMatches: z
+          .array(
+            z.object({
+              center: Point,
+              tag: z.string().min(1).max(40),
+              evidence: Evidence,
+            }),
+          )
+          .max(50)
+          .optional(),
         voids: z
           .array(z.array(z.array(coord).length(3)).min(3).max(100))
           .max(50)

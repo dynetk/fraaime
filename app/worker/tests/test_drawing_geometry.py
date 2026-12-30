@@ -84,3 +84,17 @@ def test_room_numbers_require_closed_boxes():
     page.chars = list(text('108'))
     page.lines.pop()
     assert not boxed_tags(page, 200, 200)
+
+
+def test_skylight_words_are_positioned_in_the_displayed_crop():
+    from drawing_geometry import skylight_tags
+    def word(text, top=25):
+        return dict(text=text, x0=20, top=top, x1=40, bottom=top+10)
+    words = [word('sk.h'), word('SK-12'), word('SK8'), word('SK.A', -3),
+             word('SKY'), word('2/SK.A'), word('SK.B', 98)]
+    page = SimpleNamespace(chars=[], extract_words=lambda: words)
+    assert skylight_tags(page, 200, 100) == [
+        dict(text=tag, region=[.1, .25, .2, .35]) for tag in ['SK.H','SK-12','SK8']
+    ]
+    page.chars = [None] * 60001
+    assert not skylight_tags(page, 200, 100)

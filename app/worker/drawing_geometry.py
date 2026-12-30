@@ -187,3 +187,19 @@ def boxed_tags(page, width, height):
                     if len(tags)>500:
                         return []
     return tags
+
+def skylight_tags(page, width, height):
+    """Only native tag text inside the same displayed crop as the preview."""
+    if len(page.chars) > 60000:
+        return []
+    tags = []
+    for word in page.extract_words():
+        tag = word["text"].upper()
+        if not re.fullmatch(r"SK(?:[.-][A-Z0-9]{1,12}|[0-9]{1,6}[A-Z]?)", tag):
+            continue
+        left, top, right, bottom = (word[k] for k in ("x0", "top", "x1", "bottom"))
+        if 0 <= left < right <= width and 0 <= top < bottom <= height:
+            tags.append(dict(text=tag, region=[left/width, top/height, right/width, bottom/height]))
+            if len(tags) > 500:
+                return []
+    return tags

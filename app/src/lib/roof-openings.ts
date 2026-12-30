@@ -44,8 +44,7 @@ function frameOutline(ring: Point[], boundaries: Point[][]) {
   });
 }
 
-// Roof voids carry no schedule IDs. Match dimensions for inspection only,
-// never infer a placement by array order or resolve ties between equal units.
+// Use schedule size as a fallback. Array order never determines a tag.
 export function roofOpenings(model: BuildingModel, roof: Roof) {
   if (roof.surface === "roof-deck" || !roof.voids?.length) return [];
   // Fixed and operable describe motion. In that case the label identifies the host.
@@ -80,6 +79,20 @@ export function roofOpenings(model: BuildingModel, roof: Roof) {
           )
         : [];
     const tags = [...new Set(matches.map((row) => row.tag).filter(Boolean))];
+    const center = ring[0].map((v, k) => (v + ring[2][k]) / 2);
+    const match = roof.skylightMatches?.find(
+      (m) =>
+        distance(m.center, center) < 0.01 &&
+        matches.some(
+          (row) =>
+            row.tag === m.tag &&
+            row.tagRole === "instance" &&
+            row.evidence.some((e) => e.planId === m.evidence.planId),
+        ) &&
+        roof.evidence.some(
+          (e) => e.page === m.evidence.page && e.planId === m.evidence.planId,
+        ),
+    );
     const skylight = matches.length > 0;
     const frame = skylight
       ? frameOutline(ring, [
@@ -87,13 +100,23 @@ export function roofOpenings(model: BuildingModel, roof: Roof) {
           ...holes.filter((other) => other !== ring),
         ])
       : undefined;
-    const label = skylight
-      ? "Skylight " + ++serial
-      : "Roof opening " + (index + 1);
+    const operation = matches.find((row) => row.tag === match?.tag)?.operation;
+    const description =
+      operation && /^(fixed|operable)$/i.test(operation)
+        ? operation.toLowerCase() + " skylight"
+        : "skylight";
+    if (skylight) serial++;
+    const label = match
+      ? match.tag + " · " + description
+      : skylight
+        ? "Skylight " + serial
+        : "Roof opening " + (index + 1);
     return {
       id: roof.id + ":void:" + index,
       roof,
       ring,
+      center,
+      match,
       size,
       frame,
       skylight,

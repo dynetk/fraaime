@@ -106,6 +106,8 @@ export function transformElement(
       };
       r.vertices = r.vertices.map(changeRoofPoint);
       r.voids = r.voids?.map((h) => h.map(changeRoofPoint));
+      if (r.skylightMatches)
+        for (const match of r.skylightMatches) match.center = change(match.center);
     }
   }
   if (o && o.wallId) {

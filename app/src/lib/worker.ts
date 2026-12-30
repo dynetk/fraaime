@@ -60,6 +60,7 @@ export type DrawingGeometry = {
   runs: [0 | 1, number, number, number, number][];
 };
 export interface PageEvidence {
+  skylightTags?: { text: string; region: number[] }[];
   drawingGeometry?: DrawingGeometry | null;
   evidenceVersion?: number;
   coordinateSpace?: string;
@@ -108,7 +109,7 @@ export async function pageEvidence(
   planId: string,
   page: number,
   trace?: ProcessingTrace,
-  withGeometry: boolean | "section" = false,
+  withGeometry: boolean | "section" | "skylights" = false,
 ): Promise<PageEvidence> {
   const { database } = await import("./db");
   const { readArtifact, writeArtifact } = await import("./storage");
@@ -129,9 +130,11 @@ export async function pageEvidence(
       if (
         !withGeometry ||
         cached.drawingGeometry === null ||
-        (withGeometry === "section"
-          ? cached.drawingGeometry?.boxedTags !== undefined
-          : cached.drawingGeometry?.chainTicks !== undefined)
+        (withGeometry === "skylights"
+          ? cached.skylightTags !== undefined
+          : withGeometry === "section"
+            ? cached.drawingGeometry?.boxedTags !== undefined
+            : cached.drawingGeometry?.chainTicks !== undefined)
       )
         return cached;
       fallback = cached;
@@ -146,10 +149,17 @@ export async function pageEvidence(
         fresh.width !== fallback.width ||
         fresh.height !== fallback.height ||
         fresh.rotation !== fallback.rotation ||
+        fresh.coordinateSpace !== fallback.coordinateSpace ||
+        (fresh.sourceRotation ?? 0) !== (fallback.sourceRotation ?? 0) ||
         !("drawingGeometry" in fresh)
       )
         return fallback;
-      return { ...fallback, drawingGeometry: fresh.drawingGeometry };
+      if (withGeometry === "skylights" && !fresh.skylightTags) return fallback;
+      return {
+        ...fallback,
+        drawingGeometry: fresh.drawingGeometry ?? fallback.drawingGeometry,
+        skylightTags: fresh.skylightTags ?? fallback.skylightTags,
+      };
     } catch (error) {
       if (!fallback) throw error;
       return fallback;

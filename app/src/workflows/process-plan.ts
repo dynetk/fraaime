@@ -1,3 +1,4 @@
+import { resolveSkylights } from "../lib/skylight-matching";
 import { ProcessingTrace } from "../lib/processing-metrics";
 import { selectStageEvidence } from "../lib/stage-evidence";
 import { buildFocusedRepairRequest } from "../lib/focused-repair";
@@ -729,6 +730,13 @@ async function finish(jobId: string) {
   await phase(jobId, "Validating model");
   const all = p.rows[0].manifest.sheets.map((s) => s.page);
   const model = assembleStoredResults(rows, p.rows[0].name, j.plan_id, all);
+  const links = await resolveSkylights(model, [
+    { id: j.plan_id, manifest: p.rows[0].manifest },
+  ]);
+  for (const { roofId, matches } of links) {
+    const roof = model.roofs.find((r) => r.id === roofId);
+    if (roof) roof.skylightMatches = matches;
+  }
   for (const message of selectionWarnings(p.rows[0].manifest, j.pages))
     model.issues.push({
       id: "coverage-missing-sheets",
