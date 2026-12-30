@@ -23,6 +23,7 @@
     "@vercel/blob": "latest",
     "next": "16.4.5",
     "openai": "latest",
+    "pdf-lib": "^1.17.1",
     "pg": "latest",
     "react": "latest",
     "react-dom": "latest",

@@ -21,6 +21,21 @@ Brand implementation: [BRAND.md](BRAND.md). Estimate scope, calculations, and li
 - Source-sheet viewer, opening schedule, issue resolution notes, scale confirmation, explicit reviewed revisions, deletion, and audit events.
 - Local PGlite database for development; the same SQL schema runs on Neon Postgres. Synthetic sample data is clearly labeled. No fake AI results are substituted when credentials are missing.
 
+## Model downloads
+
+Editors can choose **Export model** beside **Save revision**. Files are built in the browser from the current model, including unsaved edits. Downloading does not save a revision or send the model to a converter.
+
+| Format | How to use it |
+| --- | --- |
+| JSON | Reopen the editable Fraaime model with **Import JSON**. This is the only round-trip format. |
+| PDF | Review one 17 × 11 inch vector plan per level, with overall extents, wall-linked openings and a scale when available. Dimensions use feet and inches. These are preliminary review sheets. |
+| DXF | Open the layered 3D faces in AutoCAD. Drawing units are millimetres. |
+| DAE | Import COLLADA in SketchUp. Merge coplanar faces if the importer offers that option. |
+| IFC | Open the IFC4 file in Archicad. To produce a .bimx file, publish a BIMx Hyper-model from Archicad. The IFC contains tessellated parts grouped by story, with framing represented as proxies. |
+| GLB | View binary glTF geometry in Blender or another compatible 3D viewer. |
+
+Choose **Framing** or **Building shell** for any 3D format. Both cover all levels and roofs regardless of view filters. The exports use the editor’s geometry, including the slab setting, openings and custom members. Walkthrough furnishings, helper outlines and camera controls are excluded. The meshes are intended for visual coordination. They do not include native DWG or SKP objects, structural calculations or fabrication details. A 500,000-triangle limit bounds browser memory use. For a larger framing model, try the shell or keep a JSON copy.
+
 ## Team Fraaime
 
 Open **Team Fraaime → Manage team** in the sidebar. Only the designated team admin can add and remove existing pilot accounts. Choose a user and click **Add member**. Matching email domains never enroll anyone automatically. The roster does not send email or change pilot roles.

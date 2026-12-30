@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useDialog } from "./useDialog";
 import { api, ApiError } from "@/lib/client-api";
 import type { Team } from "@/lib/teams";
+import ModelExport from "./ModelExport";
 import TeamDialog from "./TeamDialog";
 import CustomerQuestions from "./CustomerQuestions";
 import type { Question } from "@/lib/clarifications";
@@ -464,7 +465,7 @@ export default function Studio() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (readOnly || teamDialog || tab === "walkthrough") return;
-      if ((e.target as HTMLElement).closest("input,textarea,select")) return;
+      if ((e.target as HTMLElement).closest("dialog,input,textarea,select")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "z") {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -942,6 +943,7 @@ export default function Studio() {
                         }}
                       />
                     </label>
+                    <ModelExport model={model} framing={framing} disabled={busy || !detail} />
                     <button disabled={busy} onClick={() => save()}>
                       {dirty ? "Save changes" : "Save revision"}
                     </button>

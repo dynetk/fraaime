@@ -1749,3 +1749,66 @@ td button {
     display: block;
   }
 }
+
+.export-dialog {
+  width: min(94vw, 570px);
+  max-height: 90dvh;
+  text-align: left;
+}
+.export-dialog h2 {
+  margin: 0;
+}
+.export-dialog p {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 10px 0 20px;
+}
+.export-dialog fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.export-dialog legend {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 0 8px;
+}
+.export-formats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.export-formats label {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 13px 10px;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.export-formats input {
+  margin: 0;
+  accent-color: var(--ink);
+}
+.export-formats label:has(:checked) {
+  border-color: var(--ink);
+  background: #fffde2;
+}
+.export-formats b {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+@media (max-width: 550px) {
+  .export-formats {
+    grid-template-columns: 1fr;
+  }
+  .export-dialog {
+    padding: 18px;
+  }
+}
