@@ -1,5 +1,6 @@
 import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { setupFraaimeTeam } from "./team-setup";
 import { localMode, required } from "./config";
 export interface Queryable {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -34,7 +35,9 @@ export function database(): Promise<Database> {
     shared.fraaimeDb = (async () => {
       if (localMode()) {
         await mkdir(".local", { recursive: true });
-        return openLocal(path.resolve(".local/database"));
+        const db = await openLocal(path.resolve(".local/database"));
+        await setupFraaimeTeam(db);
+        return db;
       }
       const { Pool } = await import("pg");
       const pool = new Pool({

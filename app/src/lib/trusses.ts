@@ -1,3 +1,4 @@
+import { concreteSlabLevels } from "./concrete-slab";
 import type { BuildingModel } from "./model";
 import type { Transform } from "./editing";
 import { hasEstimatedHeight, roomDimensionConflict } from "./room-measurements";
@@ -113,17 +114,17 @@ export function zoneFitsFloor(z: Zone, level: BuildingModel["levels"][number]) {
   }
   return !level.voids.some((h) => h.some((p) => insideRing(p, ring)));
 }
-export function trussPositions(across: number) {
-  if (!Number.isFinite(across) || across > 100000) return [];
-  // Keep the entire 3.5-inch width inside the room; regular 24-inch bays plus final gap.
+export function trussPositions(across: number, spacing = TRUSS_SPACING) {
+  if (!Number.isFinite(across) || across > 100000 || spacing < TRUSS_WIDTH)
+    return [];
+  // Keep the entire 3.5-inch width inside the room; regular bays plus the final gap.
   const first = -across / 2 + TRUSS_WIDTH / 2,
     last = across / 2 - TRUSS_WIDTH / 2;
   if (last < first) return [];
   const positions = [first];
-  for (let n = 1; first + n * TRUSS_SPACING < last - EPS; n++)
-    positions.push(first + n * TRUSS_SPACING);
-  // Do not add an edge truss if it overlaps the last regular 24-inch station.
-  // In that case the remaining clear edge gap is already well below 24 inches.
+  for (let n = 1; first + n * spacing < last - EPS; n++)
+    positions.push(first + n * spacing);
+  // Do not add an edge truss if it overlaps the last regular station.
   if (last - positions[positions.length - 1] >= TRUSS_WIDTH - EPS)
     positions.push(last);
   return positions;
@@ -151,7 +152,6 @@ export function generateTrusses(z: Zone): Member[] {
     );
   positions.forEach((acrossValue, index) => {
     const trussId = `${z.id}:truss:${index}`;
-    let serial = 0;
     const point = (u: number, v: number): [number, number, number] => {
       const p = zonePoint(
         z,
@@ -160,38 +160,53 @@ export function generateTrusses(z: Zone): Member[] {
       );
       return [p[0], z.ceilingHeight + v, p[1]];
     };
-    const add = (
-      role: Member["role"],
-      a: number,
-      b: number,
-      c: number,
-      d: number,
-    ) =>
-      members.push({
-        id: `${trussId}:${serial++}`,
-        trussId,
-        role,
-        start: point(a, b),
-        end: point(c, d),
-      });
-    const x0 = -span / 2,
-      x1 = span / 2,
-      low = MEMBER_FACE / 2,
-      high = TRUSS_DEPTH - MEMBER_FACE / 2;
-    add("bottom chord", x0, low, x1, low);
-    add("top chord", x0, high, x1, high);
-    const inner0 = x0 + MEMBER_FACE / 2,
-      inner1 = x1 - MEMBER_FACE / 2;
-    add("vertical", inner0, low, inner0, high);
-    // Full 3-foot V bays; shortened final bay adjusts its diagonals, not the truss depth.
-    for (let a = inner0; a < inner1 - EPS; a += WEB_BAY) {
-      const b = Math.min(a + WEB_BAY, inner1),
-        mid = (a + b) / 2;
-      add("diagonal", a, high, mid, low);
-      add("diagonal", mid, low, b, high);
-      add("vertical", b, low, b, high);
-    }
+    members.push(...openWebTruss(trussId, span, point));
   });
+  return members;
+}
+
+// Member centerlines for one assembly. The caller maps span and rise into
+// room, sloping surface or editable component coordinates.
+export function openWebTruss(
+  trussId: string,
+  span: number,
+  point: (along: number, rise: number) => Member["start"],
+  depth = TRUSS_DEPTH,
+): Member[] {
+  const members: Member[] = [];
+  let serial = 0;
+  const add = (
+    role: Member["role"],
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+  ) =>
+    members.push({
+      id: `${trussId}:${serial++}`,
+      trussId,
+      role,
+      start: point(a, b),
+      end: point(c, d),
+    });
+  const x0 = -span / 2,
+    x1 = span / 2,
+    low = MEMBER_FACE / 2,
+    high = depth - MEMBER_FACE / 2;
+  add("bottom chord", x0, low, x1, low);
+  add("top chord", x0, high, x1, high);
+  const inner0 = x0 + MEMBER_FACE / 2,
+    inner1 = x1 - MEMBER_FACE / 2;
+  add("vertical", inner0, low, inner0, high);
+  // Full 3-foot V bays; shortened final bay adjusts its diagonals, not the truss depth.
+  for (let a = inner0; a < inner1 - EPS; a += WEB_BAY) {
+    const b = Math.min(a + WEB_BAY, inner1),
+      mid = (a + b) / 2;
+    add("diagonal", a, high, mid, low);
+    add("diagonal", mid, low, b, high);
+    add("vertical", b, low, b, high);
+  }
+
   return members;
 }
 /** Geometry tolerance only (1 mm), not an engineering bearing allowance. */
@@ -429,6 +444,7 @@ export function fitZoneToWallFaces(model: BuildingModel, input: Zone): Zone {
 
 /** Refuse overlapping physical zones, even when represented from different stories. */
 export function modelTrusses(model: BuildingModel) {
+  const slabLevels = concreteSlabLevels(model);
   const members: (Member & { zoneId: string; levelId: string })[] = [],
     warnings: string[] = [],
     accepted: Zone[] = [];
@@ -438,7 +454,15 @@ export function modelTrusses(model: BuildingModel) {
       warnings.push(`${z.label}: missing level.`);
       continue;
     }
-    if (z.kind === "slab-on-grade") continue;
+    // A shared assembly serves its upper floor. Its room may be on the slab
+    // while the assembly itself is overhead and must remain in the takeoff.
+    if (
+      z.kind === "slab-on-grade" ||
+      (z.kind === "shared-floor-ceiling" &&
+        z.upperLevelId &&
+        slabLevels.has(z.upperLevelId))
+    )
+      continue;
     if (z.heightUnresolved || z.ceilingHeight <= 0) {
       warnings.push(
         `${z.label}: ceiling height required. Review the local floor datum and enter a source-backed height.`,
@@ -524,7 +548,24 @@ export function modelTrusses(model: BuildingModel) {
       );
       continue;
     }
-    const generated = generateTrusses(z);
+    let generated = generateTrusses(z);
+    if (z.members && slabLevels.has(z.levelId)) {
+      // A saved truss can be moved independently of the room's ceiling.
+      // Exclude the whole assembly when its bottom chord sits on the slab.
+      const atBase = new Set(
+        generated
+          .filter(
+            (m) =>
+              m.role === "bottom chord" &&
+              Math.max(m.start[1], m.end[1]) <= MEMBER_FACE / 2 + EPS,
+          )
+          .map((m) => m.trussId),
+      );
+      if (atBase.size) {
+        generated = generated.filter((m) => !atBase.has(m.trussId));
+        if (!generated.length) continue;
+      }
+    }
     const unsupported = unsupportedTrussEnds(model, z, generated);
     if (unsupported) {
       warnings.push(
@@ -543,10 +584,28 @@ export function modelTrusses(model: BuildingModel) {
   }
   return { members, warnings, zones: accepted };
 }
-/** Subtract only the covered spatial volume from legacy floor/roof members. */
+// A confirmed shared zone replaces the matching upper floor even when the
+// measured ceiling-to-floor gap differs from the illustrative truss depth.
+function coverageBase(model: BuildingModel, z: Zone, upperLevelId?: string) {
+  if (
+    upperLevelId &&
+    z.kind === "shared-floor-ceiling" &&
+    z.upperLevelId === upperLevelId
+  )
+    return (
+      model.levels.find((l) => l.id === upperLevelId)!.elevation - TRUSS_DEPTH
+    );
+  return (
+    model.levels.find((l) => l.id === z.levelId)!.elevation +
+    (z.kind === "slab-on-grade" ? 0 : z.ceilingHeight)
+  );
+}
+
+/** Subtract only the covered spatial volume from floor/roof members. */
 export function withoutTrussCoverage(
   model: BuildingModel,
   lines: { start: number[]; end: number[] }[],
+  upperLevelId?: string,
 ) {
   const zones = [
     ...modelTrusses(model).zones,
@@ -562,9 +621,7 @@ export function withoutTrussCoverage(
     for (const z of zones) {
       const p = zoneLocal(z, [line.start[0], line.start[2]]),
         q = zoneLocal(z, [line.end[0], line.end[2]]);
-      const y =
-        model.levels.find((l) => l.id === z.levelId)!.elevation +
-        (z.kind === "slab-on-grade" ? 0 : z.ceilingHeight);
+      const y = coverageBase(model, z, upperLevelId);
       let lo = 0,
         hi = 1;
       const a = [p[0], line.start[1], p[1]],
@@ -721,6 +778,7 @@ export function legacyFramingArea(
   model: BuildingModel,
   vertices: number[][],
   holes: number[][][] = [],
+  upperLevelId?: string,
 ): number {
   const area = (ps: number[][]) => {
     const n = [0, 0, 0];
@@ -743,8 +801,7 @@ export function legacyFramingArea(
   for (const z of zones) {
     const level = model.levels.find((l) => l.id === z.levelId);
     if (!level) continue;
-    const y =
-      level.elevation + (z.kind === "slab-on-grade" ? 0 : z.ceilingHeight);
+    const y = coverageBase(model, z, upperLevelId);
     const clip = (ring: number[][]) => {
       let ps = ring.map((p) => {
         const v = zoneLocal(z, [p[0], p[2]]);

@@ -1638,3 +1638,114 @@ td button {
   width: 100%;
   min-width: 0;
 }
+
+.team-link {
+  text-align: left;
+  background: var(--gray-100);
+  border-color: transparent;
+  overflow-wrap: anywhere;
+}
+.team-link small,
+.team-person small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 5px;
+}
+.team-link:hover {
+  border-color: var(--warm-gray);
+}
+.team-dialog {
+  max-height: 88dvh;
+  width: min(94vw, 560px);
+  overflow-wrap: anywhere;
+}
+.team-head,
+.team-person,
+.team-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.team-dialog h2 {
+  margin: 5px 0 0;
+  font-size: 26px;
+}
+.team-dialog h3 {
+  font-size: 15px;
+  margin: 24px 0 8px;
+}
+.team-add,
+.team-confirm {
+  background: var(--gray-100);
+  padding: 16px;
+  border-radius: 6px;
+}
+.team-add label {
+  font-weight: 600;
+}
+.team-picker {
+  margin-top: 10px;
+}
+.team-picker select {
+  min-width: 0;
+  flex: 1;
+}
+.team-add p,
+.team-confirm p {
+  margin-top: 0;
+}
+.team-add p:last-child {
+  margin-bottom: 0;
+}
+.team-dialog ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.team-dialog li {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.team-confirm {
+  margin-top: 12px;
+}
+.team-person > div,
+.project-link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-person button {
+  flex-shrink: 0;
+}
+.team-readonly {
+  background: var(--gray-100);
+  padding: 9px 14px;
+  border-radius: 5px;
+}
+@media (max-width: 600px) {
+  .team-picker {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .team-dialog {
+    padding: 20px;
+  }
+}
+.project-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.project-group .section-label {
+  margin: 12px 0 8px;
+}
+@media (max-width: 900px) {
+  .project-group {
+    display: contents;
+  }
+  .project-group .project-link span {
+    display: block;
+  }
+}

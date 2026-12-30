@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { timingSafeEqual } from "node:crypto";
 import { actor, projectAccess } from "@/lib/auth";
+import { myTeams, roster, changeMember, visibleProjects } from "@/lib/teams";
 import { clarify, questions } from "@/lib/clarifications";
 import { permitted, HttpError } from "@/lib/access";
 import { route, json } from "@/lib/http";
@@ -64,6 +65,18 @@ const handler = route(async (r) => {
       workerConfigured: !!process.env.PDF_WORKER_TOKEN,
       shellFusion: process.env.FRAAIME_SHELL_FUSION === "1",
     });
+  if (resource === "teams") {
+    if (!id && r.method === "GET")
+      return Response.json(await myTeams(db, user));
+    if (id && action === "members") {
+      if (r.method === "GET") return Response.json(await roster(db, id, user));
+      if (r.method === "POST") {
+        await changeMember(db, id, user, await json(r));
+        return Response.json({ ok: true });
+      }
+    }
+    throw new HttpError(404, "Unknown team operation.");
+  }
   if (resource === "invitations") {
     if (user.role !== "admin")
       throw new HttpError(403, "Administrator required");
@@ -90,14 +103,7 @@ const handler = route(async (r) => {
   }
   if (resource === "projects" && !id) {
     if (r.method === "GET")
-      return Response.json(
-        (
-          await db.query(
-            "SELECT p.* FROM projects p WHERE deleted_at IS NULL AND ($1='admin' OR owner_email=$2 OR EXISTS(SELECT 1 FROM memberships m WHERE m.project_id=p.id AND m.email=$2)) ORDER BY created_at DESC",
-            [user.role, user.email],
-          )
-        ).rows,
-      );
+      return Response.json(await visibleProjects(db, user));
     if (r.method === "POST") {
       const b = z
         .object({
@@ -236,6 +242,10 @@ const handler = route(async (r) => {
       );
     }
     if (r.method === "GET") {
+      const direct =
+        "membership" in project ? (project.membership as string | null) : null;
+      const canManage = permitted(user, project.owner_email, direct, "manage");
+      const canEdit = permitted(user, project.owner_email, direct, "edit");
       const [plans, jobs, revisions, members, threads] = await Promise.all([
         db.query(
           "SELECT id,filename,size_bytes,manifest,created_at FROM plans WHERE project_id=$1 ORDER BY created_at DESC",
@@ -249,20 +259,17 @@ const handler = route(async (r) => {
           "SELECT id,parent_id,kind,reviewed,author,job_id,created_at FROM revisions WHERE project_id=$1 ORDER BY created_at DESC, id DESC",
           [id],
         ),
-        db.query("SELECT email,role FROM memberships WHERE project_id=$1", [
-          id,
-        ]),
+        canManage
+          ? db.query("SELECT email,role FROM memberships WHERE project_id=$1", [
+              id,
+            ])
+          : { rows: [] },
         questions(db, id),
       ]);
       return Response.json({
-        canReview: permitted(
-          user,
-          project.owner_email,
-          "membership" in project
-            ? (project.membership as string | null)
-            : null,
-          "review",
-        ),
+        canEdit,
+        canManage,
+        canReview: permitted(user, project.owner_email, direct, "review"),
         questions: threads,
         project,
         plans: plans.rows,

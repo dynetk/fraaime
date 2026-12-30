@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blankModel, ModelSchema } from "../src/lib/model";
+import { concreteSlabLevels } from "../src/lib/concrete-slab";
 import { MOCK_ESTIMATE_SETTINGS } from "../src/lib/estimate-settings";
 import { buildEstimate, estimateCsv } from "../src/lib/estimate";
 import { editWallMember } from "../src/lib/framing";
-import { removeElement } from "../src/lib/editing";
+import { addElement, removeElement } from "../src/lib/editing";
 import { openLocal, uid, now } from "../src/lib/db";
 import { saveRevision } from "../src/lib/revisions";
 const FT = 304.8;
@@ -30,6 +31,7 @@ function model() {
 function settings() {
   return {
     ...structuredClone(MOCK_ESTIMATE_SETTINGS),
+    concreteSlab: false,
     includeFloorFraming: false,
     includeRoofFraming: false,
     includeLabor: false,
@@ -139,6 +141,77 @@ test("customizing, resizing and deleting wall members updates quantities without
     "An empty custom layout must not regenerate or charge its wall",
   );
 });
+test("concrete slab replaces only the lowest floor, including tied footprints, regardless of order", () => {
+  const m = model();
+  const ground = m.levels[0];
+  ground.elevation = -FT;
+  m.levels.unshift({ ...ground, id: "upper", elevation: 9 * FT });
+  m.levels.push({
+    ...ground,
+    id: "wing",
+    outline: ground.outline.map(([x, y]) => [x + 12 * FT, y]),
+  });
+  m.roofs.push({
+    id: "roof",
+    label: "Roof",
+    levelId: "upper",
+    inferred: true,
+    evidence: [],
+    vertices: ground.outline.map(([x, y]) => [x, 19 * FT, y]),
+  });
+  const scope = { ...MOCK_ESTIMATE_SETTINGS, includeFloorFraming: true };
+  const framed = buildEstimate(m, { ...scope, concreteSlab: false });
+  const slab = buildEstimate(m, scope);
+  assert.equal(framed.floorArea, 300);
+  assert.equal(slab.floorArea, 100);
+  assert.equal(slab.lines.find((l) => l.id === "floorLabor")?.quantity, 100);
+  assert.deepEqual(
+    slab.quantities,
+    framed.quantities.filter(
+      (q) => q.elementId === "upper" || q.elementId === "roof",
+    ),
+  );
+  assert.equal(slab.roofArea, 100);
+  assert.ok(slab.total < framed.total);
+  assert.match(
+    estimateCsv(slab, null, true),
+    /"Concrete slab on lowest floor","true"/,
+  );
+  assert.equal(
+    buildEstimate(m, { ...slab.settings, includeFloorFraming: false })
+      .floorArea,
+    0,
+  );
+  assert.deepEqual(
+    buildEstimate(m, { ...slab.settings, concreteSlab: false }),
+    framed,
+  );
+});
+
+test("new models default to a concrete slab before their first save", () => {
+  const m = model();
+  assert.deepEqual([...concreteSlabLevels(m)], ["l"]);
+  assert.equal(buildEstimate(m).settings.concreteSlab, true);
+  m.estimate = { ...MOCK_ESTIMATE_SETTINGS, concreteSlab: false };
+  assert.equal(concreteSlabLevels(m).size, 0);
+  assert.equal(buildEstimate(m).settings.concreteSlab, false);
+});
+
+test("slab preserves saved joists for undo and only excludes those at the base", () => {
+  const { model: m } = addElement(model(), "joist", "l", 0, 0);
+  m.components.push({ ...m.components[0], id: "overhead", elevation: 9 * FT });
+  const { concreteSlab, ...legacy } = settings();
+  const restored = ModelSchema.parse({ ...m, estimate: legacy });
+  assert.equal(restored.estimate?.concreteSlab, false);
+  assert.equal(buildEstimate(restored).quantities.length, 2);
+  const slab = buildEstimate(restored, { ...legacy, concreteSlab: true });
+  assert.deepEqual(
+    slab.quantities.map((q) => q.elementId),
+    ["overhead"],
+  );
+  assert.deepEqual(restored.components, m.components);
+});
+
 test("floor voids and sloped roof voids use net area; scope excludes roof decks", () => {
   const m = model();
   m.levels[0].voids = [
@@ -218,6 +291,8 @@ test("server revisions snapshot rates and scope and restore the same estimate on
   assert.deepEqual(restored.estimate, MOCK_ESTIMATE_SETTINGS);
   restored.estimate!.rates.stud = 7.25;
   restored.estimate!.includeFloorFraming = true;
+  assert.equal(restored.estimate!.concreteSlab, true);
+  restored.estimate!.concreteSlab = false;
   const next = await saveRevision(db, project, id, restored, "test");
   const reopened = ModelSchema.parse(
     (
@@ -228,5 +303,12 @@ test("server revisions snapshot rates and scope and restore the same estimate on
     ).rows[0].model,
   );
   assert.equal(reopened.estimate!.rates.stud, 7.25);
+  assert.equal(reopened.estimate!.concreteSlab, false);
+  assert.ok(buildEstimate(reopened).total > 0);
+  assert.equal(
+    buildEstimate(reopened, { ...reopened.estimate!, concreteSlab: true })
+      .total,
+    0,
+  );
   assert.equal(buildEstimate(reopened).total, buildEstimate(restored).total);
 });

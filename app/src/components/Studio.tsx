@@ -2,6 +2,9 @@
 import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useDialog } from "./useDialog";
+import { api, ApiError } from "@/lib/client-api";
+import type { Team } from "@/lib/teams";
+import TeamDialog from "./TeamDialog";
 import CustomerQuestions from "./CustomerQuestions";
 import type { Question } from "@/lib/clarifications";
 import ModelFindings from "./ModelFindings";
@@ -20,6 +23,8 @@ import { modelTrusses, generateTrusses } from "@/lib/trusses";
 import TrussPanel, { TrussSelection } from "./TrussPanel";
 import PanelConnections from "./PanelConnections";
 import PartitionFit from "./PartitionFit";
+import ConcreteSlabOption from "./ConcreteSlabOption";
+import { concreteSlabLevels, isSlabFraming } from "@/lib/concrete-slab";
 import { MOCK_ESTIMATE_SETTINGS } from "@/lib/estimate-settings";
 import { currentModelSnapshot } from "@/lib/model-snapshot";
 import {
@@ -30,7 +35,12 @@ import {
   feet,
   length,
 } from "@/lib/model";
-import { addElement, removeElement, transformElement } from "@/lib/editing";
+import {
+  addElement,
+  levelForAddition,
+  removeElement,
+  transformElement,
+} from "@/lib/editing";
 import {
   addBracingToCustomWalls,
   editWallMember,
@@ -56,25 +66,17 @@ const Walkthrough = dynamic(() => import("./Walkthrough"), {
   ssr: false,
   loading: () => <div className="canvas loading">Opening walkthrough…</div>,
 });
-async function api<T = any>(
-  url: string,
-  method = "GET",
-  data?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const r = await fetch("/api/" + url, {
-    method,
-    signal,
-    headers: data ? { "Content-Type": "application/json" } : undefined,
-    body: data ? JSON.stringify(data) : undefined,
-  });
-  const b = await r.json();
-  if (!r.ok)
-    throw new Error(b.error + (b.details ? " · " + b.details.join("; ") : ""));
-  return b;
-}
-type Project = { id: string; name: string; head_id: string | null };
+type Project = {
+  id: string;
+  name: string;
+  head_id: string | null;
+  owner_email: string;
+  shared_team: string | null;
+  membership: string | null;
+};
 type Detail = {
+  canEdit: boolean;
+  canManage: boolean;
   canReview: boolean;
   questions: Question[];
   project: Project;
@@ -106,6 +108,8 @@ export default function Studio() {
     workerConfigured: boolean;
     shellFusion: boolean;
   } | null>(null);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [teamDialog, setTeamDialog] = useState<Team | null>(null);
   const [projects, setProjects] = useState<Project[]>([]),
     [projectId, setProjectId] = useState(""),
     [detail, setDetail] = useState<Detail | null>(null),
@@ -118,7 +122,7 @@ export default function Studio() {
     [selected, setSelected] = useState<string | null>(null),
     [mode, setMode] = useState<"translate" | "rotate" | "scale">("translate"),
     [levelId, setLevelId] = useState(""),
-    [roofVisible, setRoofVisible] = useState(false),
+    [roofVisible, setRoofVisible] = useState(true),
     [framing, setFraming] = useState(true),
     [top, setTop] = useState(false);
   const [tab, setTab] = useState<
@@ -136,12 +140,13 @@ export default function Studio() {
       region?: number[] | null;
     } | null>(null);
   const [optionalOnly, setOptionalOnly] = useState<Record<string, boolean>>({});
-  const spacing = model.estimate?.spacingMm ?? 406.4;
+  const settings = model.estimate ?? MOCK_ESTIMATE_SETTINGS;
+  const spacing = settings.spacingMm;
   const setSpacing = (value: number) =>
     change({
       ...model,
       estimate: {
-        ...(model.estimate ?? MOCK_ESTIMATE_SETTINGS),
+        ...settings,
         spacingMm: value as 406.4 | 609.6,
       },
     });
@@ -162,7 +167,27 @@ export default function Studio() {
       optionalSheetPages(plan.manifest, selections[plan.id] ?? []),
     ]),
   );
-  const loadProjects = async () => setProjects(await api("projects"));
+  const readOnly = detail?.canEdit === false;
+  const loadProjects = useCallback(async () => {
+    const [list, groups] = await Promise.all([
+      api<Project[]>("projects"),
+      api<Team[]>("teams"),
+    ]);
+    setProjects(list);
+    setTeams(groups);
+  }, []);
+  useEffect(() => {
+    if (!session) return;
+    const reload = () => {
+      if (!document.hidden) void loadProjects().catch(() => {});
+    };
+    const timer = setInterval(reload, 30000);
+    document.addEventListener("visibilitychange", reload);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", reload);
+    };
+  }, [session, loadProjects]);
   const [offline, setOffline] = useState(false);
   const [checkedAt, setCheckedAt] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
@@ -206,11 +231,30 @@ export default function Studio() {
         setLoadingFailed(false);
         setPending(candidate);
       }
-    } catch {
-      if (n === requests.current && currentProject.current === projectId)
-        setOffline(true);
+    } catch (err) {
+      if (n !== requests.current || currentProject.current !== projectId)
+        return;
+      if (
+        readOnly &&
+        err instanceof ApiError &&
+        [401, 403, 404].includes(err.status)
+      ) {
+        currentProject.current = "";
+        editorVersion.current++;
+        setProjectId("");
+        setDetail(null);
+        setSource(null);
+        setModel(blankModel());
+        setPast([]);
+        setFuture([]);
+        setPending(null);
+        setDirty(false);
+        setProjects((list) => list.filter((p) => p.id !== projectId));
+        setError("This project is no longer available to your account.");
+        void loadProjects().catch(() => {});
+      } else setOffline(true);
     }
-  }, [projectId]);
+  }, [projectId, loadProjects, readOnly]);
   useEffect(() => {
     api("session")
       .then((s) => {
@@ -378,6 +422,7 @@ export default function Studio() {
   }, [title]);
   const change = useCallback(
     (next: BuildingModel) => {
+      if (readOnly) return;
       const parsed = ModelSchema.safeParse(next);
       if (!parsed.success) {
         setError("That edit is outside supported model limits.");
@@ -398,7 +443,7 @@ export default function Studio() {
       setDirty(true);
       setNotice("");
     },
-    [model],
+    [model, readOnly],
   );
   const undo = () => {
     if (!past.length) return;
@@ -418,7 +463,7 @@ export default function Studio() {
   };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (tab === "walkthrough") return;
+      if (readOnly || teamDialog || tab === "walkthrough") return;
       if ((e.target as HTMLElement).closest("input,textarea,select")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "z") {
         e.preventDefault();
@@ -528,13 +573,33 @@ export default function Studio() {
         setUploadProgress(null);
       }
     });
-  const add = (kind: string) => {
-    const l = model.levels.find((l) => l.id === levelId) || model.levels[0];
+  const add = (kind: string, x?: number, z?: number) => {
+    const l = levelForAddition(model, levelId, kind);
     if (!l && kind !== "floor") {
       setError("Add a floor first.");
       return;
     }
-    const result = addElement(model, kind, l?.id ?? "", 0, 0);
+    if (kind === "truss" && l) {
+      setFraming(true);
+      if (x === undefined && l.outline.length) {
+        const xs = l.outline.map((p) => p[0]),
+          zs = l.outline.map((p) => p[1]);
+        x = (Math.min(...xs) + Math.max(...xs)) / 2;
+        z = Math.min(...zs) + (Math.max(...zs) - Math.min(...zs)) / 4;
+        while (
+          model.components.some(
+            (c) =>
+              c.levelId === l.id &&
+              c.kind === "truss" &&
+              c.center[0] === x &&
+              c.center[1] === z,
+          )
+        )
+          z += spacing;
+      }
+    }
+    if (kind === "roof") setRoofVisible(true);
+    const result = addElement(model, kind, l?.id ?? "", x ?? 0, z ?? 0);
     change(result.model);
     setSelected(result.id);
   };
@@ -657,6 +722,14 @@ export default function Studio() {
   return (
     <div className="app-shell">
       {dialog}
+      {teamDialog && session && (
+        <TeamDialog
+          team={teamDialog}
+          email={session.user.email}
+          onChange={loadProjects}
+          onClose={() => setTeamDialog(null)}
+        />
+      )}
       <header className="masthead">
         <Brand />
         <div className="mastnote">
@@ -677,21 +750,63 @@ export default function Studio() {
       )}
       <div className="workspace">
         <aside className="projects">
+          {teams.map((team) => (
+            <button
+              className="team-link"
+              key={team.id}
+              onClick={() => setTeamDialog(team)}
+            >
+              <strong>{team.name}</strong>
+              <small>
+                {team.memberCount}{" "}
+                {team.memberCount === 1 ? "member" : "members"} ·{" "}
+                {team.admin ? "Manage team" : "View team"}
+              </small>
+            </button>
+          ))}
           <div className="section-label">YOUR PROJECTS</div>
           <button className="primary" onClick={() => create()}>
             ＋ New project
           </button>
-          {projects.map((p) => (
-            <button
-              key={p.id}
-              disabled={busy}
-              className={"project-link " + (projectId === p.id ? "active" : "")}
-              onClick={() => run(() => chooseProject(p.id))}
-            >
-              {p.name}
-              <span>Open workspace ↗</span>
-            </button>
-          ))}
+          {(["mine", "team", "other"] as const).map((group) => {
+            const items = projects.filter(
+              (p) =>
+                (p.owner_email === session?.user.email
+                  ? "mine"
+                  : p.shared_team
+                    ? "team"
+                    : "other") === group,
+            );
+            if (!items.length) return null;
+            return (
+              <div key={group} className="project-group">
+                {group !== "mine" && (
+                  <div className="section-label">
+                    {group === "team" ? "TEAM PROJECTS" : "OTHER PROJECTS"}
+                  </div>
+                )}
+                {items.map((p) => (
+                  <button
+                    key={p.id}
+                    disabled={busy}
+                    className={
+                      "project-link " + (projectId === p.id ? "active" : "")
+                    }
+                    onClick={() => run(() => chooseProject(p.id))}
+                  >
+                    {p.name}
+                    <span>
+                      {group === "mine"
+                        ? p.shared_team
+                          ? "Shared with " + p.shared_team
+                          : "Open workspace ↗"
+                        : p.owner_email}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
           <button className="quiet" onClick={() => create(true)}>
             Try the sample model
           </button>
@@ -799,32 +914,41 @@ export default function Studio() {
                   <div className="eyebrow">PROJECT WORKSPACE</div>
                   <h1>{detail?.project.name || "Loading…"}</h1>
                   <p>
-                    Editable review model · not construction or engineering
-                    approval
+                    {detail?.project.shared_team
+                      ? detail.project.shared_team + " · "
+                      : ""}
+                    {detail?.project.owner_email} ·{" "}
+                    {readOnly ? "View only" : "Editable review model"}
                   </p>
                 </div>
-                <div className="actions">
-                  <label
-                    className={"button primary " + (busy ? "disabled" : "")}
-                  >
-                    Upload PDF
-                    <input
-                      type="file"
-                      accept="application/pdf,.pdf"
-                      hidden
-                      disabled={busy}
-                      onChange={(e) => {
-                        if (e.target.files?.[0]) upload(e.target.files[0]);
-                        e.target.value = "";
-                      }}
-                    />
-                  </label>
-                  <button disabled={busy} onClick={() => save()}>
-                    {dirty ? "Save changes" : "Save revision"}
-                  </button>
-                </div>
+                {readOnly ? (
+                  <p className="team-readonly">
+                    View only · Ask the owner for edit access.
+                  </p>
+                ) : (
+                  <div className="actions">
+                    <label
+                      className={"button primary " + (busy ? "disabled" : "")}
+                    >
+                      Upload PDF
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        hidden
+                        disabled={busy}
+                        onChange={(e) => {
+                          if (e.target.files?.[0]) upload(e.target.files[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                    <button disabled={busy} onClick={() => save()}>
+                      {dirty ? "Save changes" : "Save revision"}
+                    </button>
+                  </div>
+                )}
               </section>
-              {detail && uploadProgress === null && (
+              {detail && !readOnly && uploadProgress === null && (
                 <ImportProgress
                   jobs={detail.jobs}
                   plans={detail.plans}
@@ -881,7 +1005,9 @@ export default function Studio() {
                               ? "Estimate"
                               : canReview
                                 ? `Review (${unresolved.length})`
-                                : `Questions (${toAnswer})`}
+                                : readOnly
+                                  ? "Questions"
+                                  : `Questions (${toAnswer})`}
                   </button>
                 ))}
                 <span>
@@ -896,13 +1022,17 @@ export default function Studio() {
                 <EstimatePanel
                   model={model}
                   revision={viewedRevision}
+                  readOnly={readOnly}
                   dirty={dirty}
                   onSettings={(estimate) => change({ ...model, estimate })}
                 />
               )}
               {tab === "walkthrough" && (
                 <Walkthrough
-                  key={projectId + (viewedRevision ?? "draft")}
+                  key={
+                    projectId + (viewedRevision ?? "draft") + String(readOnly)
+                  }
+                  readOnly={readOnly}
                   model={model}
                   onChange={change}
                   onExit={() => setTab("model")}
@@ -912,7 +1042,75 @@ export default function Studio() {
                   canRedo={!!future.length}
                 />
               )}
-              {tab === "model" && (
+              {tab === "model" && readOnly && (
+                <>
+                  <div className="toolbar">
+                    <div className="toolgroup">
+                      <button
+                        className={framing ? "active" : ""}
+                        onClick={() => setFraming(true)}
+                      >
+                        Framing view
+                      </button>
+                      <button
+                        className={!framing ? "active" : ""}
+                        onClick={() => setFraming(false)}
+                      >
+                        Building shell
+                      </button>
+                    </div>
+                    <button onClick={() => setTop(!top)}>
+                      {top ? "Perspective" : "Top view"}
+                    </button>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={roofVisible}
+                        onChange={(e) => setRoofVisible(e.target.checked)}
+                      />{" "}
+                      Roofs
+                    </label>
+                    <select
+                      aria-label="Visible floor"
+                      value={levelId}
+                      onChange={(e) => setLevelId(e.target.value)}
+                    >
+                      <option value="">All floors</option>
+                      {model.levels.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {viewedRevision ? (
+                    <div className="viewport">
+                      <Viewer
+                        model={model}
+                        selected={null}
+                        mode={mode}
+                        levelId={levelId}
+                        roofVisible={roofVisible}
+                        framing={framing}
+                        spacing={spacing}
+                        top={top}
+                        trussSelection={trussSelection}
+                        onSelect={() => {}}
+                        onChange={() => {}}
+                        onError={setError}
+                        onAdd={() => {}}
+                        onEditMember={() => {}}
+                      />
+                      <div className="viewport-caption">
+                        Drag to orbit · Scroll to zoom
+                      </div>
+                    </div>
+                  ) : (
+                    <p>No saved model yet.</p>
+                  )}
+                </>
+              )}
+              {tab === "model" && !readOnly && (
                 <>
                   <p className="fineprint">
                     {canReview ? (
@@ -952,8 +1150,16 @@ export default function Studio() {
                       </button>
                     </div>
                     {framing && (
+                      <ConcreteSlabOption
+                        settings={settings}
+                        onSettings={(estimate) =>
+                          change({ ...model, estimate })
+                        }
+                      />
+                    )}
+                    {framing && (
                       <label>
-                        Truss selection{" "}
+                        Room truss selection{" "}
                         <select
                           aria-label="Truss selection"
                           value={trussSelection}
@@ -984,26 +1190,38 @@ export default function Studio() {
                   </div>
                   {framing && (
                     <div className="framing-note">
-                      <strong>Illustrative framing</strong> · Studs, tracks,
-                      opening headers, and floor joists generated from the
-                      shell. Wall studs stay at 16 inches on center maximum. L
-                      and T junctions use separate butt-jointed panels with
-                      aligned connection studs. Opening cripple studs start at
-                      the center, at 16 inches maximum, with a four-piece box
-                      header. Horizontal bracing runs continuously through studs
-                      at 4-foot increments from the bottom-track centerline,
-                      clipped at openings and horizontal members. Bracing and
-                      trusses are quantity-only pending pricing. Spacing and
-                      member sizes are preview assumptions, not engineered
-                      specifications. Click a stud, track, or header to edit
-                      that member. First selection saves that wall’s layout as
-                      individual components; spacing and opening changes no
-                      longer regenerate it. Floor and roof members still select
-                      their assembly. Save your changes before leaving.
+                      {settings.concreteSlab && (
+                        <p>
+                          <strong>Concrete slab</strong> replaces the lowest
+                          floor’s joists and trusses in the model and estimate.
+                          Ceiling and upper-floor framing stay in place.
+                        </p>
+                      )}
+                      <strong>Illustrative framing</strong> · Upper floors and
+                      roofs show open-web trusses outside reviewed room layouts.
+                      Use <strong>＋ truss</strong> to add one editable
+                      assembly. Check spans and supports before using preview
+                      quantities. Bracing and truss materials are unpriced.
+                      <details>
+                        <summary>Framing assumptions and editing</summary>
+                        Wall studs and opening cripple studs use a maximum
+                        spacing of 16 inches. L and T junctions use separate
+                        butt-jointed panels with aligned connection studs.
+                        Opening cripple studs start at the center below a
+                        four-piece box header. Horizontal bracing runs through
+                        studs at 4-foot increments from the bottom-track
+                        centerline. Openings and horizontal members interrupt
+                        it. Member sizes and spacing are illustrative. Selecting
+                        a stud, track or header saves the wall layout as
+                        individual components. Spacing and opening changes then
+                        stop regenerating it. Automatic trusses select their
+                        floor or roof. Save your changes before leaving.
+                      </details>
                       <div className="frame-legend">
                         <span>● Studs</span>
                         <span>● Tracks / joists</span>
                         <span>● Headers / openings</span>
+                        <span>● Trusses</span>
                       </div>
                     </div>
                   )}
@@ -1098,6 +1316,7 @@ export default function Studio() {
                         "stud",
                         "track",
                         "header",
+                        "truss",
                         "joist",
                       ].map((kind) => (
                         <button
@@ -1133,6 +1352,7 @@ export default function Studio() {
                         onSelect={setSelected}
                         onChange={change}
                         onError={setError}
+                        onAdd={add}
                         onEditMember={(wallId, index) => {
                           try {
                             const result = editWallMember(
@@ -1402,6 +1622,25 @@ export default function Studio() {
                           )}
                           {component && (
                             <>
+                              {!framingAssembly &&
+                                isSlabFraming(
+                                  component,
+                                  concreteSlabLevels(model),
+                                ) && (
+                                  <p className="fineprint">
+                                    This component is saved but excluded from
+                                    the model view and estimate while it sits at
+                                    or below the slab.
+                                  </p>
+                                )}
+                              {component.kind === "truss" && (
+                                <p className="fineprint">
+                                  Manual open-web truss. Length sets the span.
+                                  Elevation is measured from this floor to the
+                                  bottom of the truss. Check supports before
+                                  use.
+                                </p>
+                              )}
                               {field("Position X", component.center[0], (n) =>
                                 patch({ center: [n, component.center[1]] }),
                               )}
@@ -1629,7 +1868,24 @@ export default function Studio() {
                   </div>
                 </>
               )}
-              {tab === "sheets" && (
+              {tab === "sheets" && readOnly && (
+                <section className="panel">
+                  <h2>Source sheets</h2>
+                  {!detail?.plans.length && <p>No PDF uploaded yet.</p>}
+                  {detail?.plans.map((p) => (
+                    <p key={p.id}>
+                      <a
+                        target="_blank"
+                        rel="noreferrer"
+                        href={`/api/plans/${p.id}/source`}
+                      >
+                        {p.filename} ↗
+                      </a>
+                    </p>
+                  ))}
+                </section>
+              )}
+              {tab === "sheets" && !readOnly && (
                 <section className="panel">
                   <h2>Source sheets & processing</h2>
                   <p>
@@ -2091,14 +2347,18 @@ export default function Studio() {
                         {model.openings.map((o) => (
                           <tr key={o.id}>
                             <td>
-                              <button
-                                onClick={async () => {
-                                  setSelected(o.id);
-                                  setTab("model");
-                                }}
-                              >
-                                {o.tag}
-                              </button>
+                              {readOnly ? (
+                                o.tag
+                              ) : (
+                                <button
+                                  onClick={async () => {
+                                    setSelected(o.id);
+                                    setTab("model");
+                                  }}
+                                >
+                                  {o.tag}
+                                </button>
+                              )}
                             </td>
                             <td>{o.kind}</td>
                             <td>
@@ -2261,6 +2521,7 @@ export default function Studio() {
                   )}
                   <div id="customer-questions">
                     <CustomerQuestions
+                      readOnly={readOnly}
                       questions={questions}
                       canReview={canReview}
                       busy={busy || (dirty && canReview)}
@@ -2299,57 +2560,61 @@ export default function Studio() {
                     ))}
                   </select>
                 </label>
-                <label>
-                  Project role
-                  <select
-                    value={memberRole}
-                    onChange={(e) => setMemberRole(e.target.value)}
-                  >
-                    <option value="customer">Customer</option>
-                    <option value="reviewer">Estimator</option>
-                  </select>
-                </label>
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      const email = await prompt(
-                        "Share this project with an invited pilot email",
-                      );
-                      if (email) {
-                        await api(`projects/${projectId}/members`, "POST", {
-                          email,
-                          role: memberRole,
-                        });
-                        await refresh();
-                        setNotice("Project access granted.");
+                {detail?.canManage && (
+                  <>
+                    <label>
+                      Project role
+                      <select
+                        value={memberRole}
+                        onChange={(e) => setMemberRole(e.target.value)}
+                      >
+                        <option value="customer">Customer</option>
+                        <option value="reviewer">Estimator</option>
+                      </select>
+                    </label>
+                    <button
+                      onClick={() =>
+                        run(async () => {
+                          const email = await prompt(
+                            "Grant edit access to this project for a pilot email",
+                          );
+                          if (email) {
+                            await api(`projects/${projectId}/members`, "POST", {
+                              email,
+                              role: memberRole,
+                            });
+                            await refresh();
+                            setNotice("Project edit access granted.");
+                          }
+                        })
                       }
-                    })
-                  }
-                >
-                  Manage access
-                </button>
-                <button
-                  className="danger"
-                  onClick={async () => {
-                    if (
-                      await confirm(
-                        "Delete this project, source PDFs, and saved models?",
-                      )
-                    )
-                      run(async () => {
-                        await api("projects/" + projectId, "DELETE");
-                        currentProject.current = "";
-                        requests.current++;
-                        editorVersion.current++;
-                        setProjectId("");
-                        setDetail(null);
-                        setDirty(false);
-                        await loadProjects();
-                      });
-                  }}
-                >
-                  Delete project
-                </button>
+                    >
+                      Manage access
+                    </button>
+                    <button
+                      className="danger"
+                      onClick={async () => {
+                        if (
+                          await confirm(
+                            "Delete this project, source PDFs, and saved models?",
+                          )
+                        )
+                          run(async () => {
+                            await api("projects/" + projectId, "DELETE");
+                            currentProject.current = "";
+                            requests.current++;
+                            editorVersion.current++;
+                            setProjectId("");
+                            setDetail(null);
+                            setDirty(false);
+                            await loadProjects();
+                          });
+                      }}
+                    >
+                      Delete project
+                    </button>
+                  </>
+                )}
               </section>
             </>
           )}

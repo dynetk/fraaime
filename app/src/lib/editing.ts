@@ -1,4 +1,9 @@
-import { transformTrussElement, removeTrussElement } from "./trusses";
+import {
+  TRUSS_DEPTH,
+  TRUSS_WIDTH,
+  transformTrussElement,
+  removeTrussElement,
+} from "./trusses";
 import { BuildingModel, type WallData, length } from "./model";
 import { resetWallFraming } from "./framing";
 export type Transform = {
@@ -173,6 +178,17 @@ export function removeElement(input: BuildingModel, id: string) {
   }
   return m;
 }
+// A roof added with all stories visible belongs above the highest story.
+export function levelForAddition(
+  model: BuildingModel,
+  levelId: string,
+  kind: string,
+) {
+  const visible = model.levels.find((l) => l.id === levelId);
+  if (visible || kind !== "roof") return visible ?? model.levels[0];
+  return model.levels.toSorted((a, b) => b.elevation - a.elevation)[0];
+}
+
 export function addElement(
   input: BuildingModel,
   kind: string,
@@ -247,6 +263,20 @@ export function addElement(
       height: kind === "door" ? 2133.6 : 1219.2,
       sill: kind === "door" ? 0 : 914.4,
       operation: "Unspecified",
+    });
+  } else if (kind === "truss") {
+    const level = m.levels.find((l) => l.id === levelId);
+    if (!level) throw Error("Add a floor first.");
+    m.components.push({
+      ...base,
+      levelId,
+      kind,
+      center: [x, z],
+      elevation: level.height,
+      length: 3048,
+      height: TRUSS_DEPTH,
+      depth: TRUSS_WIDTH,
+      rotation: 0,
     });
   } else if (kind === "roof") {
     const y =

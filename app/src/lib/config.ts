@@ -22,3 +22,9 @@ export function adminEmails() {
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
 }
+export function localEmail() {
+  return (
+    process.env.FRAAIME_LOCAL_EMAIL?.trim().toLowerCase() ||
+    "developer@localhost"
+  );
+}

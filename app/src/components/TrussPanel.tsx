@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
+import { concreteSlabLevels, isSlabFraming } from "@/lib/concrete-slab";
 import type { BuildingModel } from "@/lib/model";
 import {
   generateTrusses,
@@ -132,26 +133,37 @@ export default function TrussPanel({
       editor.current?.scrollIntoView({ block: "start" }),
     );
   };
+  const slabLevels = concreteSlabLevels(model);
+  const manualCount = model.components.filter(
+    (c) => c.kind === "truss" && !isSlabFraming(c, slabLevels),
+  ).length;
   return (
     <details className="panel truss-panel">
       <summary>
-        <strong>Ceiling / floor trusses</strong> ·{" "}
+        <strong>Ceiling / floor trusses</strong> · Room layouts ·{" "}
         {new Set(result.members.map((m) => m.trussId)).size} trusses ·{" "}
         {result.members.length} members ·{" "}
         {(result.members.reduce((s, m) => s + memberLength(m), 0) / FT).toFixed(
           2,
         )}{" "}
         LF
+        {manualCount > 0 && (
+          <>
+            {" "}
+            · {manualCount} manual {manualCount === 1 ? "truss" : "trusses"}
+          </>
+        )}
       </summary>
       <p>
         Review room heights, preview the layout, then add trusses to your model.
-        Flat ceiling / floor assemblies only.
+        This panel counts reviewed room layouts. Automatic upper-floor and roof
+        previews and manually added trusses appear separately in Estimate.
       </p>
       <p role="status">
         {result.zones.length
           ? `${result.zones.length} ${result.zones.length === 1 ? "zone" : "zones"} included in quantities.`
           : z
-            ? "Trusses have not been added yet. Start with the preview below."
+            ? "No room layouts have been added yet. Start with the preview below."
             : "Add a room outline to start a truss preview."}
       </p>
       <RoomInventory model={model} onChange={onChange} onEdit={editZone} />
@@ -586,9 +598,8 @@ export default function TrussPanel({
       <details>
         <summary>Technical rules and validation details</summary>
         <p className="fineprint">
-          Flat trusses: 16 in. depth, 3½ in. width, 24 in. spacing. Shared floor
-          / ceiling counted once; slab-on-grade and pitched roofs excluded.
-          Quantities only; pricing pending.
+          Room trusses use 16 in. depth, 3½ in. width and 24 in. spacing. Shared
+          floors and ceilings count once. Pricing is pending.
         </p>
         {result.warnings.map((w, i) => (
           <p key={i} className="fineprint" role="status">

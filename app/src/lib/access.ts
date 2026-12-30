@@ -12,10 +12,12 @@ export function permitted(
   owner: string,
   membership: string | null,
   action: "read" | "edit" | "review" | "manage",
+  sharedTeam = false,
 ) {
   if (actor.role === "admin") return true;
   if (action === "manage") return actor.email === owner;
-  if (actor.email !== owner && !membership) return false;
+  if (actor.email !== owner && !membership)
+    return action === "read" && sharedTeam;
   if (action === "review")
     return (
       actor.role === "reviewer" &&

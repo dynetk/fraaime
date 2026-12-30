@@ -4,6 +4,8 @@ const percent = z.number().finite().min(0).max(100);
 export const EstimateSettingsSchema = z.object({
   version: z.literal(1),
   spacingMm: z.union([z.literal(406.4), z.literal(609.6)]),
+  // Saved estimates predating the checkbox retain their original framing.
+  concreteSlab: z.boolean().default(false),
   includeFloorFraming: z.boolean(),
   includeRoofFraming: z.boolean(),
   includeLabor: z.boolean(),
@@ -26,6 +28,7 @@ export type EstimateSettings = z.infer<typeof EstimateSettingsSchema>;
 export const MOCK_ESTIMATE_SETTINGS: EstimateSettings = {
   version: 1,
   spacingMm: 406.4,
+  concreteSlab: true,
   includeFloorFraming: false,
   includeRoofFraming: true,
   includeLabor: true,

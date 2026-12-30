@@ -23,7 +23,9 @@ export default function Walkthrough({
   onRedo,
   canUndo,
   canRedo,
+  readOnly = false,
 }: {
+  readOnly?: boolean;
   model: BuildingModel;
   onChange: (model: BuildingModel) => void;
   onExit: () => void;
@@ -327,7 +329,7 @@ export default function Walkthrough({
                   stroke={selected === f.id ? "#db791f" : "#fff"}
                   strokeWidth={selected === f.id ? 100 : 30}
                   onPointerDown={(e) => {
-                    if (!pending) {
+                    if (!pending && !readOnly) {
                       e.stopPropagation();
                       setSelected(f.id);
                       setMessage("");
@@ -368,85 +370,90 @@ export default function Walkthrough({
                 Done placing · explore map
               </button>
             )}
-            <h3>Add furniture</h3>
-            <div className="tour-catalog">
-              {(Object.keys(FURNITURE) as FurnitureKind[]).map((kind) => (
-                <button
-                  key={kind}
-                  aria-pressed={pending === kind}
-                  className={pending === kind ? "active" : ""}
-                  onClick={() => {
-                    setPending(kind);
-                    setSelected(null);
-                    setMessage("");
-                  }}
-                >
-                  <strong>{FURNITURE[kind].label}</strong>
-                  <span>
-                    {(FURNITURE[kind].width / 304.8).toFixed(1)}′ ×{" "}
-                    {(FURNITURE[kind].depth / 304.8).toFixed(1)}′
-                  </span>
-                </button>
-              ))}
-            </div>
-            {items.length > 0 && (
-              <label className="tour-item-select">
-                Placed furniture{" "}
-                <select
-                  aria-label="Placed furniture"
-                  value={item?.id ?? ""}
-                  onChange={(e) => {
-                    setSelected(e.target.value || null);
-                    setPending(null);
-                  }}
-                >
-                  <option value="">Choose an item</option>
-                  {items.map((f, i) => (
-                    <option key={f.id} value={f.id}>
-                      {FURNITURE[f.kind].label} {i + 1}
-                    </option>
+            {!readOnly && (
+              <>
+                {" "}
+                <h3>Add furniture</h3>
+                <div className="tour-catalog">
+                  {(Object.keys(FURNITURE) as FurnitureKind[]).map((kind) => (
+                    <button
+                      key={kind}
+                      aria-pressed={pending === kind}
+                      className={pending === kind ? "active" : ""}
+                      onClick={() => {
+                        setPending(kind);
+                        setSelected(null);
+                        setMessage("");
+                      }}
+                    >
+                      <strong>{FURNITURE[kind].label}</strong>
+                      <span>
+                        {(FURNITURE[kind].width / 304.8).toFixed(1)}′ ×{" "}
+                        {(FURNITURE[kind].depth / 304.8).toFixed(1)}′
+                      </span>
+                    </button>
                   ))}
-                </select>
-              </label>
-            )}
-            {item && (
-              <div className="tour-item-actions">
-                <button
-                  onClick={() =>
-                    changeFurniture({
-                      ...item,
-                      rotation: (item.rotation + 45) % 360,
-                    })
-                  }
-                >
-                  Rotate 45°
-                </button>
-                <button
-                  onClick={() => {
-                    onChange({
-                      ...model,
-                      furniture: (model.furniture ?? []).filter(
-                        (f) => f.id !== item.id,
-                      ),
-                    });
-                    setSelected(null);
-                    setMessage(
-                      "Item removed. Save changes to keep your layout.",
-                    );
-                  }}
-                >
-                  Remove item
-                </button>
-              </div>
-            )}
-            <div className="tour-item-actions">
-              <button disabled={!canUndo} onClick={onUndo}>
-                Undo
-              </button>
-              <button disabled={!canRedo} onClick={onRedo}>
-                Redo
-              </button>
-            </div>
+                </div>
+                {items.length > 0 && (
+                  <label className="tour-item-select">
+                    Placed furniture{" "}
+                    <select
+                      aria-label="Placed furniture"
+                      value={item?.id ?? ""}
+                      onChange={(e) => {
+                        setSelected(e.target.value || null);
+                        setPending(null);
+                      }}
+                    >
+                      <option value="">Choose an item</option>
+                      {items.map((f, i) => (
+                        <option key={f.id} value={f.id}>
+                          {FURNITURE[f.kind].label} {i + 1}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {item && (
+                  <div className="tour-item-actions">
+                    <button
+                      onClick={() =>
+                        changeFurniture({
+                          ...item,
+                          rotation: (item.rotation + 45) % 360,
+                        })
+                      }
+                    >
+                      Rotate 45°
+                    </button>
+                    <button
+                      onClick={() => {
+                        onChange({
+                          ...model,
+                          furniture: (model.furniture ?? []).filter(
+                            (f) => f.id !== item.id,
+                          ),
+                        });
+                        setSelected(null);
+                        setMessage(
+                          "Item removed. Save changes to keep your layout.",
+                        );
+                      }}
+                    >
+                      Remove item
+                    </button>
+                  </div>
+                )}
+                <div className="tour-item-actions">
+                  <button disabled={!canUndo} onClick={onUndo}>
+                    Undo
+                  </button>
+                  <button disabled={!canRedo} onClick={onRedo}>
+                    Redo
+                  </button>
+                </div>
+              </>
+            )}{" "}
             {message && (
               <p className="tour-message" role="status">
                 {message}
@@ -459,8 +466,8 @@ export default function Walkthrough({
         Concept preview of the current model. Furniture, finishes, flat
         ceilings, outdoor scenery, and lighting are illustrative. Day/night
         presets do not predict sunlight at the property. Doorways stay open; use
-        the map for disconnected rooms. Save changes to keep furniture with this
-        revision.
+        the map for disconnected rooms.{" "}
+        {!readOnly && "Save changes to keep furniture with this revision."}
       </p>
     </section>
   );

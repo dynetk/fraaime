@@ -15,3 +15,20 @@ CREATE INDEX IF NOT EXISTS plans_project ON plans(project_id);
 ALTER TABLE revisions DROP CONSTRAINT IF EXISTS revisions_job_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS revisions_job_kind ON revisions(job_id,kind);
 CREATE TABLE IF NOT EXISTS page_artifacts (plan_id TEXT NOT NULL REFERENCES plans(id), page INTEGER NOT NULL, data JSONB NOT NULL, PRIMARY KEY(plan_id,page));
+
+-- Team membership confers read access to projects owned by other members.
+-- Project-specific permissions remain independent of team membership.
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  admin_email TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL REFERENCES teams(id),
+  email TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  PRIMARY KEY(team_id, email)
+);
+CREATE INDEX IF NOT EXISTS teams_by_member ON team_members(email, team_id);
+CREATE INDEX IF NOT EXISTS projects_by_owner ON projects(owner_email) WHERE deleted_at IS NULL;

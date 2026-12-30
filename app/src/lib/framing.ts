@@ -339,7 +339,18 @@ export function polygonFraming(
     max = Math.max(...outline.map((p) => p[0]));
   if ((max - min) / spacing > 5000 || spacing < 100)
     throw new Error("Floor or roof is too large for the framing preview.");
-  for (let x = min + spacing; x < max; x += spacing) {
+  const stations: number[] = [];
+  for (let x = min + spacing; x < max; x += spacing) stations.push(x);
+  return lines.concat(polygonSpans(rings, stations));
+}
+
+// Shared scan conversion for both the joist and open-web layouts.
+export function polygonSpans(
+  rings: Point[][],
+  stations: number[],
+): FrameLine[] {
+  const lines: FrameLine[] = [];
+  for (const x of stations) {
     const hits: number[] = [];
     for (const ring of rings)
       for (let i = 0; i < ring.length; i++) {
@@ -393,7 +404,10 @@ export function addBracingToCustomWalls(input: BuildingModel): BuildingModel {
       y: c.elevation + c.height / 2,
       width: c.length,
       height: c.height,
-      kind: c.kind === "box" || c.kind === "joist" ? "header" : c.kind,
+      kind:
+        c.kind === "box" || c.kind === "joist" || c.kind === "truss"
+          ? "header"
+          : c.kind,
       pitch: ((c.pitch ?? 0) * Math.PI) / 180,
     }));
     // Already present HB is a horizontal obstacle, preventing duplicate pieces.

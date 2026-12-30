@@ -25,7 +25,7 @@ These root directories apply to full-repository Git deployments. For an API/file
 ## 2. Configure storage and identity
 
 - **Neon:** Vercel project → Storage → Create Database → Neon. Choose a region near the app, connect it to the web project, and verify that `DATABASE_URL` contains the pooled PostgreSQL connection string. Review the provider plan before activating it. Use a separate database/branch for previews; do not connect arbitrary preview builds to production customer data.
-- **Database schema:** Open the new database's SQL editor and run all of [`db/schema.sql`](db/schema.sql). Alternatively run the migration script below. Do this before the first login. Schema setup is deliberately not part of every build/request.
+- **Database schema:** Run the migration script below to install [`db/schema.sql`](db/schema.sql) and initialize Team Fraaime. Do this before the first login. Schema setup is deliberately not part of every build/request.
 - **Clerk:** Create an application, enable Google login, configure production OAuth credentials using Clerk's displayed callback URL, and set the web app's two Clerk keys. Production Clerk setup may require a custom application domain and DNS configuration. Add the first administrator's verified Google email to `ADMIN_EMAILS`.
 - **Private Blob:** Create/connect a store with **private** access. The current deployment configuration uses the provisioned `BLOB_READ_WRITE_TOKEN`. Confirm the store is attached to the web project. A connected store is not a database.
 
@@ -41,6 +41,7 @@ Enter secrets in Vercel Settings → Environment Variables as Secret/Sensitive v
 | `CLERK_SECRET_KEY` | Web | Clerk secret key |
 | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | Web | `/sign-in` |
 | `ADMIN_EMAILS` | Web | Comma-separated verified administrator email(s) |
+| `FRAAIME_TEAM_ADMIN_EMAIL` | Migration | Verified email of the current pilot user who manages Team Fraaime |
 | `BLOB_READ_WRITE_TOKEN` | Web | Private store integration |
 | `APP_ORIGIN` | Both | Final stable HTTPS web origin, no trailing slash |
 | `PDF_WORKER_URL` | Web | Final stable HTTPS worker origin |
@@ -61,7 +62,7 @@ Vercel Deployment Protection is separate from Clerk and worker bearer authentica
 
 ## 4. Migrate without replacing local development settings
 
-The SQL editor is the simplest initial path. For a CLI migration, create an ignored `app/.env.hosted.local` containing only `FRAAIME_LOCAL_MODE=0` and the intended `DATABASE_URL`, then run from `app`:
+Before deploying the teams feature, set `FRAAIME_LOCAL_MODE=0`, the intended `DATABASE_URL` and `FRAAIME_TEAM_ADMIN_EMAIL` in an ignored `app/.env.hosted.local` file. The team administrator needs existing pilot access. The migration adds the team and its administrator without enrolling other users or changing existing project grants. Run from `app`
 
 ```sh
 node --env-file=.env.hosted.local --import tsx scripts/migrate.ts

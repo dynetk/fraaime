@@ -4,8 +4,15 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { BuildingModel, wallPieces, length } from "@/lib/model";
-import { transformElement, addElement } from "@/lib/editing";
-import { modelWallFraming, polygonFraming, roofHeight } from "@/lib/framing";
+import { concreteSlabLevels, isSlabFraming } from "@/lib/concrete-slab";
+import { transformElement, levelForAddition } from "@/lib/editing";
+import {
+  isUpperFloor,
+  manualTruss,
+  surfaceTrusses,
+} from "@/lib/preview-trusses";
+import { MEMBER_FACE } from "@/lib/framing-constants";
+import { modelWallFraming, polygonFraming } from "@/lib/framing";
 import {
   modelTrusses,
   zoneOutline,
@@ -25,6 +32,7 @@ type Props = {
   onSelect: (id: string | null) => void;
   onChange: (m: BuildingModel) => void;
   onError: (s: string) => void;
+  onAdd: (kind: string, x: number, z: number) => void;
   onEditMember: (wallId: string, index: number) => void;
 };
 export default function ModelViewer(props: Props) {
@@ -150,7 +158,10 @@ export default function ModelViewer(props: Props) {
       g: THREE.Group,
       lines: { start: number[]; end: number[] }[],
       color: string,
+      trussWidth?: number,
     ) => {
+      // Vertical webs use the preceding chord's plane.
+      let side = new THREE.Vector3(0, 0, 1);
       const matrices = lines.flatMap(({ start, end }) => {
         const a = new THREE.Vector3(
           ...(start as [number, number, number]),
@@ -162,9 +173,8 @@ export default function ModelViewer(props: Props) {
           distance = direction.length();
         if (distance < 0.001) return [];
         direction.normalize();
-        const side = new THREE.Vector3()
-          .crossVectors(direction, new THREE.Vector3(0, 1, 0))
-          .normalize();
+        if (Math.hypot(direction.x, direction.z) > 1e-6)
+          side = new THREE.Vector3(-direction.z, 0, direction.x).normalize();
         const up = new THREE.Vector3()
           .crossVectors(side, direction)
           .normalize();
@@ -174,7 +184,11 @@ export default function ModelViewer(props: Props) {
             new THREE.Quaternion().setFromRotationMatrix(
               new THREE.Matrix4().makeBasis(direction, up, side),
             ),
-            new THREE.Vector3(distance, 0.15, 0.038),
+            new THREE.Vector3(
+              distance,
+              trussWidth ? MEMBER_FACE / 1000 : 0.15,
+              (trussWidth ?? 38) / 1000,
+            ),
           ),
         ];
       });
@@ -226,8 +240,29 @@ export default function ModelViewer(props: Props) {
       clear();
       const p = latest.current,
         m = p.model;
+      const slabLevels = concreteSlabLevels(m);
       const trussData = p.framing ? modelTrusses(m) : null;
       const panelFrames = p.framing ? modelWallFraming(m, p.spacing) : null;
+      const drawSurface = (
+        g: THREE.Group,
+        surface:
+          BuildingModel["levels"][number] | BuildingModel["roofs"][number],
+      ) => {
+        const local = (v: number[]) => [
+          v[0] - g.position.x * 1000,
+          v[1] - g.position.y * 1000,
+          v[2] - g.position.z * 1000,
+        ];
+        memberLines(
+          g,
+          surfaceTrusses(m, surface, p.spacing).map((line) => ({
+            start: local(line.start),
+            end: local(line.end),
+          })),
+          p.selected === surface.id ? "#fff895" : "#544f4c",
+          TRUSS_WIDTH,
+        );
+      };
       const visible = (id: string) => !p.levelId || p.levelId === id;
       for (const l of m.levels) {
         if (!visible(l.id) || l.outline.length < 3) continue;
@@ -235,7 +270,12 @@ export default function ModelViewer(props: Props) {
           cx = l.outline.reduce((s, v) => s + v[0], 0) / l.outline.length,
           cz = l.outline.reduce((s, v) => s + v[1], 0) / l.outline.length;
         g.position.set(cx / 1000, l.elevation / 1000, cz / 1000);
-        if (p.framing) {
+        // Keep the selectable solid floor and its voids in place of steel.
+        if (p.framing && !slabLevels.has(l.id)) {
+          if (isUpperFloor(m, l)) {
+            drawSurface(g, l);
+            continue;
+          }
           memberLines(
             g,
             withoutTrussCoverage(
@@ -394,7 +434,7 @@ export default function ModelViewer(props: Props) {
         const custom = m.framingAssemblies?.some((a) =>
           a.componentIds.includes(c.id),
         );
-        if (custom && !p.framing) continue;
+        if (custom ? !p.framing : isSlabFraming(c, slabLevels)) continue;
         const l = m.levels.find((l) => l.id === c.levelId);
         if (!l || !visible(l.id)) continue;
         const g = group(c.id);
@@ -404,6 +444,15 @@ export default function ModelViewer(props: Props) {
           c.center[1] / 1000,
         );
         g.rotation.y = (-c.rotation * Math.PI) / 180;
+        if (c.kind === "truss") {
+          memberLines(
+            g,
+            manualTruss(c),
+            p.selected === c.id ? "#fff895" : "#544f4c",
+            c.depth,
+          );
+          continue;
+        }
         g.rotation.z = ((c.pitch ?? 0) * Math.PI) / 180;
         box(
           g,
@@ -575,33 +624,8 @@ export default function ModelViewer(props: Props) {
             cx = r.vertices.reduce((s, v) => s + v[0], 0) / r.vertices.length,
             cz = r.vertices.reduce((s, v) => s + v[2], 0) / r.vertices.length;
           g.position.set(cx / 1000, 0, cz / 1000);
-          if (p.framing) {
-            memberLines(
-              g,
-              withoutTrussCoverage(
-                m,
-                polygonFraming(
-                  r.vertices.map((v) => [v[0], v[2]]),
-                  (r.voids ?? []).map((h) => h.map((v) => [v[0], v[2]])),
-                  p.spacing,
-                ).map((line) => ({
-                  start: [
-                    line.start[0],
-                    roofHeight(r.vertices, line.start[0], line.start[1]),
-                    line.start[1],
-                  ],
-                  end: [
-                    line.end[0],
-                    roofHeight(r.vertices, line.end[0], line.end[1]),
-                    line.end[1],
-                  ],
-                })),
-              ).map((line) => ({
-                start: [line.start[0] - cx, line.start[1], line.start[2] - cz],
-                end: [line.end[0] - cx, line.end[1], line.end[2] - cz],
-              })),
-              p.selected === r.id ? "#fff895" : "#acacac",
-            );
+          if (p.framing && r.surface !== "roof-deck") {
+            drawSurface(g, r);
             continue;
           }
           const allRoofPoints = [...r.vertices, ...(r.voids ?? []).flat()];
@@ -703,7 +727,7 @@ export default function ModelViewer(props: Props) {
       if (!kind) return;
       point(e);
       const p = latest.current,
-        l = p.model.levels.find((l) => l.id === p.levelId) || p.model.levels[0];
+        l = levelForAddition(p.model, p.levelId, kind);
       if (!l && kind !== "floor") {
         p.onError("Add a floor before adding components.");
         return;
@@ -713,21 +737,14 @@ export default function ModelViewer(props: Props) {
         !ray.ray.intersectPlane(
           new THREE.Plane(
             new THREE.Vector3(0, 1, 0),
-            -(l?.elevation ?? 0) / 1000,
+            -((l?.elevation ?? 0) + (kind === "truss" ? (l?.height ?? 0) : 0)) /
+              1000,
           ),
           pos,
         )
       )
         return;
-      const result = addElement(
-        p.model,
-        kind,
-        l?.id ?? "",
-        pos.x * 1000,
-        pos.z * 1000,
-      );
-      p.onChange(result.model);
-      p.onSelect(result.id);
+      p.onAdd(kind, pos.x * 1000, pos.z * 1000);
     };
     renderer.domElement.addEventListener("pointerdown", onDown);
     renderer.domElement.addEventListener("pointerup", onUp);

@@ -211,6 +211,15 @@ export const ModelSchema = ExtractionModelSchema.extend({
       trussLinearFeet: z.number().nonnegative(),
       trussCount: z.number().int().nonnegative(),
       trussMemberCount: z.number().int().nonnegative(),
+      previewTrusses: z
+        .object({
+          floor: z.number().int().nonnegative(),
+          roof: z.number().int().nonnegative(),
+          manual: z.number().int().nonnegative(),
+          memberCount: z.number().int().nonnegative(),
+          linearFeet: z.number().nonnegative(),
+        })
+        .optional(),
       trussMembers: z
         .array(
           TrussMember.extend({
@@ -267,10 +276,23 @@ export const ModelSchema = ExtractionModelSchema.extend({
   components: z
     .array(
       Component.extend({
-        kind: z.enum(["stud", "track", "header", "joist", "box", "brace"]),
+        kind: z.enum([
+          "stud",
+          "track",
+          "header",
+          "joist",
+          "box",
+          "brace",
+          "truss",
+        ]),
         pitch: z.number().min(-90).max(90).optional(),
         framingRole: z.string().max(100).optional(),
-      }),
+      }).refine(
+        (c) => c.kind !== "truss" || (c.length >= 100 && c.height >= 100),
+        {
+          message: "A truss needs at least 100 mm of span and height.",
+        },
+      ),
     )
     .max(3000),
   walls: z
@@ -516,6 +538,7 @@ export function validateModel(model: BuildingModel): ModelIssue[] {
       const component = model.components.find((c) => c.id === id);
       if (
         !component ||
+        component.kind === "truss" ||
         component.levelId !== wall?.levelId ||
         framedMembers.has(id)
       )

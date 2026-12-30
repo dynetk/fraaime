@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useId, useMemo, useState } from "react";
+import ConcreteSlabOption from "./ConcreteSlabOption";
 import type { BuildingModel } from "@/lib/model";
 import {
   buildEstimate,
@@ -73,7 +74,9 @@ export default function EstimatePanel({
   revision,
   dirty,
   onSettings,
+  readOnly = false,
 }: {
+  readOnly?: boolean;
   model: BuildingModel;
   revision: string | null;
   dirty: boolean;
@@ -153,13 +156,21 @@ export default function EstimatePanel({
           <br />
           Horizontal bracing:{" "}
           {estimate.framingQuantities.bracingLinearFeet.toLocaleString()} LF ·
-          Trusses: {estimate.framingQuantities.trussCount} assemblies /{" "}
+          Room trusses: {estimate.framingQuantities.trussCount} assemblies /{" "}
           {estimate.framingQuantities.trussMemberCount} members /{" "}
           {estimate.framingQuantities.trussLinearFeet.toLocaleString()} LF.
           <p>
-            These quantities are included in exports but excluded from the
-            dollar total. This is a partial mock estimate until the new
-            estimating rules are confirmed.
+            <strong>Truss previews in estimate scope</strong> ·{" "}
+            {estimate.framingQuantities.previewTrusses.floor} upper floor ·{" "}
+            {estimate.framingQuantities.previewTrusses.roof} roof ·{" "}
+            {estimate.framingQuantities.previewTrusses.manual} manual ·{" "}
+            {estimate.framingQuantities.previewTrusses.linearFeet.toLocaleString()}{" "}
+            LF. Check spans and supports separately.
+          </p>
+          <p>
+            Exports include these quantities. Truss and bracing materials have
+            no price yet. The estimate still includes any enabled area-based
+            labor.
           </p>
           {!!estimate.framingQuantities.warnings.length && (
             <details>
@@ -322,8 +333,16 @@ export default function EstimatePanel({
         </>
       )}
       <div className="estimate-settings">
-        <fieldset>
+        <fieldset disabled={readOnly}>
           <legend>Estimate scope</legend>
+          <ConcreteSlabOption settings={settings} onSettings={onSettings} />
+          {settings.concreteSlab && (
+            <p className="fineprint">
+              The slab replaces the lowest floor’s joists, perimeter framing and
+              floor trusses. Floor framing labor is excluded there. Concrete is
+              outside this estimate.
+            </p>
+          )}
           <label>
             <input
               type="checkbox"
@@ -336,6 +355,7 @@ export default function EstimatePanel({
               }
             />{" "}
             Include automatic floor framing
+            {settings.concreteSlab && " on upper floors"}
           </label>
           <label>
             <input
@@ -348,7 +368,7 @@ export default function EstimatePanel({
                 })
               }
             />{" "}
-            Include automatic roof framing (not roof decks)
+            Include automatic roof trusses (excluding roof decks)
           </label>
           <label>
             <input
@@ -377,14 +397,13 @@ export default function EstimatePanel({
             </select>
           </label>
           <p className="fineprint">
-            Wall framing and all manually edited/added framing members are
-            included. Generated wall studs stay at most 16 inches on center.
-            Custom wall layouts retain their saved spacing. Floor framing is off
-            by default; a floor outline does not establish that steel joists are
-            needed.
+            Wall framing and manual members outside the slab are included.
+            Generated wall studs stay at most 16 inches on center. Custom wall
+            layouts retain their saved spacing. Automatic floor framing is off
+            by default in the estimate. The 3D view shows it for review.
           </p>
         </fieldset>
-        <fieldset>
+        <fieldset disabled={readOnly}>
           <legend>Mock unit prices</legend>
           <div className="estimate-input-grid">
             {(
@@ -405,7 +424,7 @@ export default function EstimatePanel({
             ))}
           </div>
         </fieldset>
-        <fieldset>
+        <fieldset disabled={readOnly}>
           <legend>Allowances</legend>
           <div className="estimate-input-grid">
             <NumberSetting

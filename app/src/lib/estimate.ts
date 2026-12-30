@@ -1,3 +1,5 @@
+import { concreteSlabLevels, isSlabFraming } from "./concrete-slab";
+import { isUpperFloor, manualTruss, surfaceTrusses } from "./preview-trusses";
 import { modelFindings } from "./model-findings";
 import {
   legacyFramingArea,
@@ -10,7 +12,6 @@ import { length, minimumWallTop, type BuildingModel } from "./model";
 import {
   modelWallFraming,
   polygonFraming,
-  roofHeight,
   FRAMING_TEMPLATE_VERSION,
   BOX_HEADER_WEB,
 } from "./framing";
@@ -59,16 +60,19 @@ export const ESTIMATE_EXCLUSIONS = [
   "Opening framing uses modeled dimensions without an invented unit-to-rough-opening allowance. Per the pilot assumption, door/window unit dimensions are used as provisional framing openings with no added manufacturer clearance. Box headers use two schematic 6-inch C webs and two U tracks matching wall depth; steel gauge, flanges, bearing and connection design are unresolved.",
   "Opening products and unplaced schedule rows are excluded. Openings only affect the framing preview around them.",
   "Horizontal bracing and trusses are quantified but unpriced pending Lorenzo’s estimating rules. Their cost is not included in this partial mock estimate.",
-  "Floor/roof perimeter pieces use the same mock joist rate. Roof decks are excluded from automatic roof framing. Manual framing members are always included; generic boxes are unpriced.",
+  "Only bottom-floor joists, their perimeter and manual joists use the mock joist rate. Upper-floor, roof and manual truss previews are unpriced and require support review. Roof decks are excluded from automatic roof framing. Manual framing members are included except for bottom framing replaced by a concrete slab. Generic boxes are unpriced.",
   "Wall labor uses gross wall area, without subtracting openings. Floor/roof labor uses net modeled area. Standalone manual-member installation is not quantified separately.",
 ];
 export function buildEstimate(
   model: BuildingModel,
   input: EstimateSettings = model.estimate ?? MOCK_ESTIMATE_SETTINGS,
 ) {
-  const findings = modelFindings(model);
   const settings = EstimateSettingsSchema.parse(input),
     quantities: Quantity[] = [];
+  // Pass explicit scope overrides through to truss and coverage calculations.
+  model = { ...model, estimate: settings };
+  const slabLevels = concreteSlabLevels(model);
+  const findings = modelFindings(model);
   // Lorenzo: wall studs, tracks and header C members share one LF price.
   settings.rates.track = settings.rates.stud;
   settings.rates.header = settings.rates.stud;
@@ -93,6 +97,37 @@ export function buildEstimate(
       lengthFt: mm / FT,
       ...(role ? { role } : {}),
     });
+  };
+  const previewTrusses = {
+    floor: 0,
+    roof: 0,
+    manual: 0,
+    memberCount: 0,
+    linearFeet: 0,
+  };
+  const addPreview = (
+    parent: { id: string; label: string },
+    kind: "floor" | "roof" | "manual",
+    members: ReturnType<typeof surfaceTrusses>,
+  ) => {
+    previewTrusses[kind] += new Set(members.map((m) => m.trussId)).size;
+    previewTrusses.memberCount += members.length;
+    for (const m of members) {
+      const mm = memberLength(m);
+      previewTrusses.linearFeet += mm / FT;
+      add(
+        parent.id,
+        parent.label,
+        kind === "manual"
+          ? "manual member"
+          : kind === "floor"
+            ? "floor preview"
+            : "roof preview",
+        "truss",
+        mm,
+        m.role,
+      );
+    }
   };
   const customWalls = new Map(
     (model.framingAssemblies ?? []).map((a) => [a.wallId, a]),
@@ -131,7 +166,15 @@ export function buildEstimate(
       );
   }
   for (const c of model.components) {
-    if (c.kind === "box") continue;
+    if (
+      c.kind === "box" ||
+      (!customMembers.has(c.id) && isSlabFraming(c, slabLevels))
+    )
+      continue;
+    if (c.kind === "truss") {
+      addPreview(c, "manual", manualTruss(c));
+      continue;
+    }
     add(
       c.id,
       c.label,
@@ -143,12 +186,22 @@ export function buildEstimate(
   }
   if (settings.includeFloorFraming)
     for (const level of model.levels) {
+      if (slabLevels.has(level.id)) continue;
       floorArea +=
         legacyFramingArea(
           model,
           level.outline.map((p) => [p[0], level.elevation, p[1]]),
           level.voids.map((h) => h.map((p) => [p[0], level.elevation, p[1]])),
+          level.id,
         ) / SF;
+      if (isUpperFloor(model, level)) {
+        addPreview(
+          level,
+          "floor",
+          surfaceTrusses(model, level, settings.spacingMm),
+        );
+        continue;
+      }
       for (const l of withoutTrussCoverage(
         model,
         polygonFraming(level.outline, level.voids, settings.spacingMm).map(
@@ -171,32 +224,7 @@ export function buildEstimate(
       if (roof.surface === "roof-deck") continue;
       roofArea +=
         legacyFramingArea(model, roof.vertices, roof.voids ?? []) / SF;
-      for (const l of withoutTrussCoverage(
-        model,
-        polygonFraming(
-          roof.vertices.map((v) => [v[0], v[2]]),
-          (roof.voids ?? []).map((h) => h.map((v) => [v[0], v[2]])),
-          settings.spacingMm,
-        ).map((l) => ({
-          start: [
-            l.start[0],
-            roofHeight(roof.vertices, l.start[0], l.start[1]),
-            l.start[1],
-          ],
-          end: [
-            l.end[0],
-            roofHeight(roof.vertices, l.end[0], l.end[1]),
-            l.end[1],
-          ],
-        })),
-      ))
-        add(
-          roof.id,
-          roof.label,
-          "roof preview",
-          "joist",
-          Math.hypot(...l.end.map((v, i) => v - l.start[i])),
-        );
+      addPreview(roof, "roof", surfaceTrusses(model, roof, settings.spacingMm));
     }
   const trusses = modelTrusses(model);
   for (const member of trusses.members)
@@ -329,6 +357,10 @@ export function buildEstimate(
           .filter((q) => q.kind === "brace")
           .reduce((s, q) => s + q.lengthFt, 0),
       ),
+      previewTrusses: {
+        ...previewTrusses,
+        linearFeet: round(previewTrusses.linearFeet),
+      },
       trussLinearFeet: round(
         trusses.members.reduce((s, m) => s + memberLength(m) / FT, 0),
       ),
@@ -422,7 +454,17 @@ export function estimateCsv(
       "Truss chords, diagonals and verticals",
       estimate.framingQuantities.trussLinearFeet,
     ],
-    ["Trusses", estimate.framingQuantities.trussCount],
+    ["Room trusses", estimate.framingQuantities.trussCount],
+    [
+      "Upper floor truss previews",
+      estimate.framingQuantities.previewTrusses.floor,
+    ],
+    ["Roof truss previews", estimate.framingQuantities.previewTrusses.roof],
+    ["Manual trusses", estimate.framingQuantities.previewTrusses.manual],
+    [
+      "Preview and manual truss members LF",
+      estimate.framingQuantities.previewTrusses.linearFeet,
+    ],
     ...estimate.framingQuantities.warnings.map((w) => ["Truss review", w]),
   );
   rows.push(
@@ -443,7 +485,8 @@ export function estimateCsv(
     [],
     ["Waste percent (materials only)", estimate.settings.wastePercent],
     ["Spacing mm", estimate.settings.spacingMm],
-    ["Floor framing included", estimate.settings.includeFloorFraming],
+    ["Concrete slab on lowest floor", estimate.settings.concreteSlab],
+    ["Automatic floor framing enabled", estimate.settings.includeFloorFraming],
     ["Roof framing included", estimate.settings.includeRoofFraming],
     ["Unpriced generic boxes", estimate.unpricedBoxes],
     ["Review tasks", estimate.unresolvedIssues],
@@ -501,10 +544,17 @@ export function estimateCsv(
   rows.push(
     [],
     ["Quantity detail — illustrative geometry, not stock orders"],
-    ["Element ID", "Label", "Source", "Kind", "Length LF"],
+    ["Element ID", "Label", "Source", "Kind", "Length LF", "Role"],
   );
   for (const q of estimate.quantities)
-    rows.push([q.elementId, q.label, q.source, q.kind, round(q.lengthFt)]);
+    rows.push([
+      q.elementId,
+      q.label,
+      q.source,
+      q.kind,
+      round(q.lengthFt),
+      q.role ?? "",
+    ]);
   return rows
     .map((row) =>
       row

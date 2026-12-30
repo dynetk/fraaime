@@ -1,11 +1,12 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
-import { localMode, adminEmails } from "./config";
+import { projectVisibility } from "./teams";
+import { localMode, localEmail, adminEmails } from "./config";
 import { database } from "./db";
 import { Actor, HttpError, permitted } from "./access";
 export async function actor(): Promise<Actor> {
   if (localMode())
     return {
-      email: process.env.FRAAIME_LOCAL_EMAIL || "developer@localhost",
+      email: localEmail(),
       role: "admin",
     };
   if (!(await auth()).userId) throw new HttpError(401, "Please sign in.");
@@ -42,12 +43,13 @@ export async function projectAccess(
     owner_email: string;
     head_id: string | null;
     membership: string | null;
-  }>(
-    "SELECT p.*, m.role AS membership FROM projects p LEFT JOIN memberships m ON m.project_id=p.id AND m.email=$2 WHERE p.id=$1 AND p.deleted_at IS NULL",
-    [projectId, user.email],
-  );
+    shared_team: string | null;
+  }>(`${projectVisibility} AND p.id=$2`, [user.email, projectId]);
   const p = rows[0];
-  if (!p || !permitted(user, p.owner_email, p.membership, action))
+  if (
+    !p ||
+    !permitted(user, p.owner_email, p.membership, action, !!p.shared_team)
+  )
     throw new HttpError(404, "Project not found or access denied.");
   return p;
 }

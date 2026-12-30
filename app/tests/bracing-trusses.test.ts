@@ -21,6 +21,8 @@ import {
   fitZoneToWallFaces,
   unsupportedTrussEnds,
 } from "../src/lib/trusses";
+import { surfaceTrusses } from "../src/lib/preview-trusses";
+import { MOCK_ESTIMATE_SETTINGS } from "../src/lib/estimate-settings";
 import { buildEstimate, estimateCsv } from "../src/lib/estimate";
 import { currentModelSnapshot } from "../src/lib/model-snapshot";
 import { transformElement, removeElement } from "../src/lib/editing";
@@ -251,6 +253,81 @@ test("shared assemblies counted once, slab and unconfirmed zones excluded, overl
   ];
   assert.equal(modelTrusses(m).members.length, 0);
 });
+test("a slab leaves the ceiling, shared upper floor and wall panels intact", () => {
+  const m = fixture();
+  m.levels.push({ ...m.levels[0], id: "L2", elevation: 3149.6 });
+  support(m, zone());
+  for (const z of [
+    zone(),
+    zone({ kind: "shared-floor-ceiling", upperLevelId: "L2" }),
+  ]) {
+    m.trussZones = [z];
+    const slab = buildEstimate(m);
+    const original = buildEstimate(m, {
+      ...slab.settings,
+      concreteSlab: false,
+    });
+    assert.ok(original.framingQuantities.trussCount > 0);
+    assert.deepEqual(slab.framingQuantities, original.framingQuantities);
+    assert.deepEqual(slab.wallPanels, original.wallPanels);
+  }
+});
+
+test("a confirmed shared room replaces the upper preview even with a different floor datum", () => {
+  const m = fixture();
+  const upper = {
+    ...m.levels[0],
+    id: "L2",
+    elevation: 3600,
+    outline: [
+      [-1500, -1800],
+      [1500, -1800],
+      [1500, 1800],
+      [-1500, 1800],
+    ],
+  };
+  m.levels.push(upper);
+  const z = zone({ kind: "shared-floor-ceiling", upperLevelId: upper.id });
+  support(m, z);
+  assert.ok(surfaceTrusses(m, upper, 406.4).length);
+  m.trussZones = [z];
+  const e = buildEstimate(m, {
+    ...MOCK_ESTIMATE_SETTINGS,
+    includeFloorFraming: true,
+  });
+  assert.ok(e.framingQuantities.trussCount > 0);
+  assert.equal(e.framingQuantities.previewTrusses.floor, 0);
+  assert.equal(e.floorArea, 0);
+  assert.deepEqual(surfaceTrusses(m, upper, 406.4), []);
+});
+
+test("a saved truss moved to the slab is excluded as a unit and restored when unchecked", () => {
+  const m = fixture();
+  m.trussZones = [zone()];
+  support(m, zone());
+  const first = modelTrusses(m).members[0].trussId;
+  const moved = transformElement(m, first, {
+    ...transform,
+    dy: -zone().ceilingHeight,
+  });
+  moved.estimate = { ...MOCK_ESTIMATE_SETTINGS, concreteSlab: false };
+  const original = modelTrusses(moved).members;
+  assert.ok(original.some((v) => v.trussId === first));
+  const saved = currentModelSnapshot(moved);
+  saved.estimate!.concreteSlab = true;
+  const slab = currentModelSnapshot(saved);
+  assert.deepEqual(
+    modelTrusses(slab).members,
+    original.filter((v) => v.trussId !== first),
+  );
+  assert.equal(
+    slab.framingQuantities!.trussCount,
+    saved.framingQuantities!.trussCount - 1,
+  );
+  slab.estimate!.concreteSlab = false;
+  assert.deepEqual(modelTrusses(slab).members, original);
+});
+
 test("voids, nonrectangular footprint crossings and wall collisions cannot create trusses", () => {
   const m = fixture();
   m.trussZones = [zone()];
