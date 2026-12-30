@@ -211,7 +211,7 @@ test("joint workflow checkpoints once, preserves multi-sheet evidence and human 
         ],
         usage: {
           input_tokens: 1000,
-          output_tokens: 200,
+          output_tokens: isDetail ? 200 : 30_000,
           input_tokens_details: { cached_tokens: 0 },
           output_tokens_details: { reasoning_tokens: 50 },
         },
@@ -317,7 +317,7 @@ test("joint workflow checkpoints once, preserves multi-sheet evidence and human 
     assert.match(
       (await db.query<any>("SELECT error FROM jobs WHERE id=$1", [limited]))
         .rows[0].error,
-      /reservation of \$0.25.*job has \$0.01/,
+      /reservation of \$0\.49.*job has \$0\.01/,
     );
     assert.equal(
       (await db.query("SELECT id FROM ai_calls WHERE job_id=$1", [limited]))
@@ -407,7 +407,9 @@ test("joint workflow checkpoints once, preserves multi-sheet evidence and human 
       9,
       "failed detail call is never billed automatically again",
     );
-    const limitedDetail = await job(0.254);
+    // The shell reserves $0.493048 and uses $0.302, leaving less than
+    // the $0.333048 required for the next stage.
+    const limitedDetail = await job(0.5);
     await processPlan(limitedDetail, "extract");
     assert.equal(
       calls,

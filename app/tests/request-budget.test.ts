@@ -43,12 +43,12 @@ test("preflight counts the exact multi-sheet request and reserves output without
   };
   try {
     const estimate = await countRequestReservation(request);
-    assert.equal(estimate.reservedUsd, 0.668588);
-    assert.equal(estimate.maxOutputTokens, 24000);
+    assert.equal(estimate.reservedUsd, 0.908588);
+    assert.equal(estimate.maxOutputTokens, 48000);
     inputTokens = 300000;
     assert.equal(
       (await countRequestReservation(request)).reservedUsd,
-      1.684096,
+      2.044096,
     ); // 331024 reserved tokens, long-context surcharge
     inputTokens = NaN;
     await assert.rejects(() => countRequestReservation(request), /invalid/);

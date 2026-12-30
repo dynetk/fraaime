@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractShell, SHELL_TIMEOUT_MS } from "../src/lib/shell-provider";
+import {
+  extractShell,
+  reserveShellCost,
+  SHELL_TIMEOUT_MS,
+} from "../src/lib/shell-provider";
+import {
+  buildShellDetailRequest,
+  detailContext,
+  reserveDetailCost,
+} from "../src/lib/shell-detail-provider";
 import { ExtractionFailure } from "../src/lib/extraction";
 import { assembleStoredResults } from "../src/lib/shell-results";
 import { blankModel } from "../src/lib/model";
@@ -26,6 +35,35 @@ const draft = {
   scheduleEntries: [],
   issues: [],
 };
+test("the larger shell allowance stays separate from detail and room budgets", async () => {
+  const base = blankModel();
+  const detail = await buildShellDetailRequest(pages, "test", base, draft);
+  const rooms = await buildShellDetailRequest(
+    pages,
+    "test",
+    base,
+    draft,
+    false,
+    true,
+  );
+  const openings = await buildShellDetailRequest(
+    pages,
+    "test",
+    base,
+    draft,
+    true,
+  );
+  assert.equal(detail.max_output_tokens, 32_000);
+  assert.equal(rooms.max_output_tokens, 32_000);
+  assert.equal(openings.max_output_tokens, 48_000);
+  // Offline estimate for 74,418 input tokens and each stage's full output.
+  assert.equal(reserveShellCost(pages), 0.628836);
+  assert.equal(
+    reserveDetailCost(pages, base, draft),
+    0.468836 + (detailContext(base, draft).length * 4) / 1e6,
+  );
+});
+
 test("joint request sends all sheets to Sol medium and retains billable usage on invalid responses", async () => {
   const fetchBefore = globalThis.fetch,
     key = process.env.OPENAI_API_KEY;
@@ -39,6 +77,7 @@ test("joint request sends all sheets to Sol medium and retains billable usage on
     assert.equal(b.reasoning.effort, "medium");
     assert.equal(b.store, false);
     assert.equal(b.stream, true);
+    assert.equal(b.max_output_tokens, 48000);
     assert.equal(SHELL_TIMEOUT_MS, 720_000);
     assert.equal(
       b.input[0].content.filter((x: any) => x.type === "input_image").length,
@@ -67,7 +106,7 @@ test("joint request sends all sheets to Sol medium and retains billable usage on
       ],
       usage: {
         input_tokens: 1000,
-        output_tokens: 200,
+        output_tokens: 30_000,
         input_tokens_details: { cached_tokens: 500 },
         output_tokens_details: { reasoning_tokens: 100 },
       },
@@ -80,6 +119,7 @@ test("joint request sends all sheets to Sol medium and retains billable usage on
   try {
     const result = await extractShell(pages, "test", "Sample");
     assert.equal(result.inputTokens, 1000);
+    assert.equal(result.outputTokens, 30_000);
     assert.equal(result.cachedInputTokens, 500);
     assert.equal(result.model.levels.length, 0);
     valid = false;
@@ -87,7 +127,7 @@ test("joint request sends all sheets to Sol medium and retains billable usage on
       () => extractShell(pages, "test", "Sample"),
       (e) => {
         assert(e instanceof ExtractionFailure);
-        assert.equal(e.details.usage?.outputTokens, 200);
+        assert.equal(e.details.usage?.outputTokens, 30_000);
         assert.equal(e.details.responseId, "response-test");
         return true;
       },

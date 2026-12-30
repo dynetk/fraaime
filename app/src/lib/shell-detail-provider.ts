@@ -22,7 +22,7 @@ import { tokenCost, SOL_MODEL, SOL_PRICING } from "./ai-config";
 import type { PageEvidence } from "./worker";
 export const DETAIL_PROMPT_VERSION =
   "interior-exterior-roof-detail-v7-focused-repair";
-// Dense architectural detail output can exceed the base-shell four-minute limit.
+const DETAIL_OUTPUT_TOKENS = 32_000;
 export const DETAIL_TIMEOUT_MS = 720_000;
 export function detailContext(base: BuildingModel, draft: ShellDraftData) {
   return JSON.stringify({
@@ -45,7 +45,7 @@ export function reserveDetailCost(
   draft: ShellDraftData,
 ) {
   return (
-    reserveShellCost(pages) +
+    reserveShellCost(pages, DETAIL_OUTPUT_TOKENS) +
     tokenCost(detailContext(base, draft).length, 0, SOL_PRICING, SOL_MODEL) * 2
   );
 }
@@ -106,7 +106,7 @@ export async function buildShellDetailRequest(
     reasoning: { effort: "medium" },
     service_tier: "default",
     store: false,
-    max_output_tokens: openingStage ? 48000 : 32000,
+    max_output_tokens: openingStage ? 48_000 : DETAIL_OUTPUT_TOKENS,
     instructions:
       "Keep issues concise: report each distinct unresolved conflict once. Put routine modeling assumptions and successful correction explanations in element evidence, not repeated general issues. Do not omit missing geometry or conflicting dimensions. " +
       (roomStage
