@@ -203,3 +203,119 @@ def skylight_tags(page, width, height):
             if len(tags) > 500:
                 return []
     return tags
+
+
+def drain_symbols(curves, lines):
+    """Find nested, stroked rings. A lone circle could be a grid or detail bubble."""
+    if max(len(curves), len(lines)) > 200000:
+        return []
+    circles = defaultdict(list)
+    for curve in curves:
+        diameter = curve['width']
+        if not (4 <= diameter <= 36 and abs(diameter - curve['height']) < diameter * .08
+                and curve.get('stroke') and not curve.get('fill')):
+            continue
+        x = (curve['x0'] + curve['x1']) / 2
+        y = (curve['top'] + curve['bottom']) / 2
+        points = curve.get('pts', [])
+        if not (5 <= len(points) <= 128 and
+                all(.19 < ((u-x)**2 + (v-y)**2) / diameter**2 < .32 for u, v in points)):
+            continue
+        circles[round(x, 1), round(y, 1)].append(curve)
+    # Confirm sloped roof facets converge near each symbol. Index endpoints
+    # by tile so a dense drawing doesn't need a line scan for every symbol.
+    candidates = {}
+    for center, rings in circles.items():
+        sizes = sorted(set(round(c['width'], 1) for c in rings))
+        if len(sizes) >= 3 and sizes[0] < sizes[-1] * .55:
+            candidates[center] = max(rings, key=lambda c: c['width'])
+    if not candidates or len(candidates) > 500:
+        return []
+    tiles = defaultdict(list)
+    for center in candidates:
+        x, y = center
+        tiles[x//36, y//36].append(center)
+    approaches = defaultdict(set)
+    for line in lines:
+        points = line.get('pts', [])
+        if len(points) != 2 or min(line['width'], line['height']) < 12:
+            continue
+        for (u, v), (a, b) in (points, reversed(points)):
+            for i in (-1, 0, 1):
+                for j in (-1, 0, 1):
+                    for center in tiles.get((u//36+i, v//36+j), ()):
+                        x, y = center
+                        if (x-u)**2 + (y-v)**2 <= candidates[center]['width']**2:
+                            approaches[center].add((a > u, b > v))
+    return [ring for center, ring in candidates.items() if len(approaches[center]) >= 3]
+
+
+def roof_marks(page, width, height, text, dimensions):
+    """Return bounded native callouts and symbol boxes in displayed crop space."""
+    if len(page.chars) > 60000:
+        return []
+    result = []
+
+    def add(kind, obj, inches=None, extra=None):
+        box = [obj['x0']/width, obj['top']/height, obj['x1']/width, obj['bottom']/height]
+        if extra:
+            box = [min(box[0], extra[0]), min(box[1], extra[1]),
+                   max(box[2], extra[2]), max(box[3], extra[3])]
+        if 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1:
+            mark = dict(kind=kind, region=box)
+            if inches:
+                mark['inches'] = inches
+            result.append(mark)
+
+    if re.search(r'\b(?:DOWNSPOUTS?|ROOF\s+DRAINS?|HORIZONTAL LEADER)\b', text, re.I):
+        for symbol in drain_symbols(page.curves, page.lines):
+            add('drain', symbol)
+
+    if re.search(r'CHIMNEY|PARAPET|OVERHANG|GNAHREVO|ROOF DRAIN', text, re.I):
+        words = page.extract_words()
+        # Only inspect text immediately to the left of each label.
+        ends = defaultdict(list)
+        for word in words:
+            ends[word['x1']//8, word['top']//8].append(word)
+        for w in words:
+            name = w['text'].upper().strip('.,:')
+            if name not in ('CHIMNEY', 'PARAPET', 'OVERHANG', 'GNAHREVO', 'DRAIN'):
+                continue
+            left = [p for i in (-1, 0) for j in (-1, 0, 1)
+                    for p in ends.get((w['x0']//8+i, w['top']//8+j), ())
+                    if abs(w['top'] - p['top']) < 2 and 0 <= w['x0'] - p['x1'] <= 6]
+            if any(p['text'].upper() in ('NO', 'REMOVE', 'DEMOLISH') for p in left):
+                continue
+            if name == 'CHIMNEY':
+                add('chimney', w)
+            elif name == 'PARAPET':
+                # A nearby spot elevation is not a parapet dimension.
+                sizes = [p for p in left if re.fullmatch(r'\d{1,2}["″]', p['text'])]
+                if len(sizes) == 1:
+                    add('parapet', dict(w, x0=sizes[0]['x0']), int(sizes[0]['text'][:-1]))
+                else:
+                    add('parapet', w)
+            elif name in ('OVERHANG', 'GNAHREVO'):
+                axis = int(not w['upright'])
+                lo, hi = (w['top'], w['bottom']) if axis else (w['x0'], w['x1'])
+                cross = w['x0'] if axis else w['top']
+                nearby = []
+                for mark in dimensions:
+                    if mark['axis'] != axis:
+                        continue
+                    x, y, u, v = mark['region']
+                    along = (y+v)*height/2 if axis else (x+u)*width/2
+                    offset = x*width if axis else y*height
+                    if lo-3 <= along <= hi+3 and abs(cross-offset) <= 22:
+                        nearby.append(mark)
+                if len(nearby) == 1:
+                    add('overhang', w, nearby[0]['inches'], nearby[0]['region'])
+                else:
+                    add('overhang', w)
+            elif name == 'DRAIN':
+                left = [p for p in left if p['text'].upper() == 'ROOF']
+                if left:
+                    add('drain-note', dict(w, x0=left[0]['x0']))
+            if len(result) > 500:
+                return []
+    return result if len(result) <= 500 else []

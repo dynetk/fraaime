@@ -98,3 +98,42 @@ def test_skylight_words_are_positioned_in_the_displayed_crop():
     ]
     page.chars = [None] * 60001
     assert not skylight_tags(page, 200, 100)
+
+
+def test_roof_drain_needs_concentric_rings_and_drainage_context():
+    from math import cos, sin, pi
+    from drawing_geometry import roof_marks
+
+    def circle(d):
+        return dict(x0=50-d/2, top=40-d/2, x1=50+d/2, bottom=40+d/2,
+                    width=d, height=d, stroke=True, fill=False,
+                    pts=[(50+d/2*cos(i*pi/4), 40+d/2*sin(i*pi/4)) for i in range(9)])
+
+    page = SimpleNamespace(chars=[], lines=[], curves=[circle(5), circle(14), circle(16)])
+    assert not roof_marks(page, 100, 100, 'DOWNSPOUT', [])
+    page.lines = [dict(pts=[(50,40), (50+x,40+y)], width=30, height=30)
+                  for x in (-30,30) for y in (-30,30)]
+    assert not roof_marks(page, 100, 100, 'ROOF PLAN', [])
+    assert roof_marks(page, 100, 100, '4" DOWNSPOUT', []) == [
+        dict(kind='drain', region=[.42, .32, .58, .48])]
+    page.curves.pop()
+    assert not roof_marks(page, 100, 100, '4" DOWNSPOUT', [])
+
+
+def test_roof_dimensions_match_their_own_axis_and_do_not_infer_chimney_height():
+    from drawing_geometry import roof_marks
+
+    def word(text, x, y, horizontal=True):
+        return dict(text=text, x0=x, top=y, x1=x+10, bottom=y+10, upright=horizontal)
+    words = [word('6"', 10, 10), word('PARAPET', 22, 10), word('CHIMNEY', 30, 40),
+             word('GNAHREVO', 60, 60, False), word('OVERHANG', 65, 20),
+             word('ROOF', 15, 78), word('DRAIN', 27, 78)]
+    page = SimpleNamespace(chars=[], curves=[], lines=[], extract_words=lambda: words)
+    dims = [dict(axis=1, inches=20, region=[.45,.61,.55,.68]),
+            dict(axis=0, inches=36, region=[.66,.05,.73,.15])]
+    def read():
+        return roof_marks(page, 100, 100, '6" PARAPET CHIMNEY OVERHANG ROOF DRAIN', dims)
+    assert [(m['kind'],m.get('inches')) for m in read()] == [
+        ('parapet', 6), ('chimney', None), ('overhang', 20), ('overhang', 36), ('drain-note', None)]
+    dims.append(dict(axis=1, inches=60, region=[.65,.61,.7,.68]))
+    assert 'inches' not in read()[2]

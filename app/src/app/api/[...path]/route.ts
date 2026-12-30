@@ -8,7 +8,7 @@ import { route, json } from "@/lib/http";
 import { database, audit, uid, now } from "@/lib/db";
 import { localMode, limit, required } from "@/lib/config";
 import { exampleModel, ModelSchema, validateModel } from "@/lib/model";
-import { resolveSkylights } from "@/lib/skylight-matching";
+import { resolveRoofEvidence } from "@/lib/roof-evidence";
 import { saveRevision } from "@/lib/revisions";
 import { currentModelSnapshot } from "@/lib/model-snapshot";
 import {
@@ -222,7 +222,7 @@ const handler = route(async (r) => {
       );
       return Response.json({ id: revisionId });
     }
-    if ((action === "model" || action === "skylights") && r.method === "GET") {
+    if ((action === "model" || action === "roof-evidence") && r.method === "GET") {
       const revision = new URL(r.url).searchParams.get("revision");
       // The saved head remains the optimistic-lock token for edits. Opening a
       // project instead shows its newest draft or edit, without moving that head.
@@ -233,17 +233,17 @@ const handler = route(async (r) => {
         revision ? [revision, id] : [id],
       );
       const saved = rows.rows[0];
-      if (action === "skylights") {
+      if (action === "roof-evidence") {
         if (!saved) throw new HttpError(404, "Revision unavailable");
         const plans = await db.query<{ id: string; manifest: Manifest | null }>(
           "SELECT id,manifest FROM plans WHERE project_id=$1",
           [id],
         );
-        const links = await resolveSkylights(
+        const evidence = await resolveRoofEvidence(
           ModelSchema.parse(saved.model),
           plans.rows,
         );
-        return Response.json(links, {
+        return Response.json(evidence, {
           headers: { "Cache-Control": "private, no-store" },
         });
       }

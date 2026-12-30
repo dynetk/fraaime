@@ -427,6 +427,43 @@ main {
 .inspector p {
   font-size: 12px;
 }
+.roof-review {
+  margin: 16px 0 6px;
+  font-size: 12px;
+}
+.roof-review strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.roof-review button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 4px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.roof-review span {
+  margin-left: auto;
+  color: var(--muted);
+}
+.roof-review i {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--muted);
+}
+.roof-review .drain {
+  background: #2856cf;
+  border: none;
+  border-radius: 50%;
+}
+.roof-review .overhang {
+  background: #b63075;
+  border: none;
+  transform: rotate(45deg);
+}
 .inspector .actions {
   margin: 18px 0;
 }

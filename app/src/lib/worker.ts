@@ -60,6 +60,11 @@ export type DrawingGeometry = {
   runs: [0 | 1, number, number, number, number][];
 };
 export interface PageEvidence {
+  roofMarks?: {
+    kind: "chimney" | "parapet" | "drain" | "drain-note" | "overhang";
+    region: number[];
+    inches?: number;
+  }[];
   skylightTags?: { text: string; region: number[] }[];
   drawingGeometry?: DrawingGeometry | null;
   evidenceVersion?: number;
@@ -109,7 +114,7 @@ export async function pageEvidence(
   planId: string,
   page: number,
   trace?: ProcessingTrace,
-  withGeometry: boolean | "section" | "skylights" = false,
+  withGeometry: boolean | "section" | "skylights" | "roof" = false,
 ): Promise<PageEvidence> {
   const { database } = await import("./db");
   const { readArtifact, writeArtifact } = await import("./storage");
@@ -129,12 +134,14 @@ export async function pageEvidence(
       // dimension ticks, retaining the original images used for extraction.
       if (
         !withGeometry ||
-        cached.drawingGeometry === null ||
-        (withGeometry === "skylights"
-          ? cached.skylightTags !== undefined
-          : withGeometry === "section"
-            ? cached.drawingGeometry?.boxedTags !== undefined
-            : cached.drawingGeometry?.chainTicks !== undefined)
+        (withGeometry === "roof"
+          ? cached.roofMarks !== undefined
+          : cached.drawingGeometry === null ||
+            (withGeometry === "skylights"
+              ? cached.skylightTags !== undefined
+              : withGeometry === "section"
+                ? cached.drawingGeometry?.boxedTags !== undefined
+                : cached.drawingGeometry?.chainTicks !== undefined))
       )
         return cached;
       fallback = cached;
@@ -155,9 +162,12 @@ export async function pageEvidence(
       )
         return fallback;
       if (withGeometry === "skylights" && !fresh.skylightTags) return fallback;
+      if (withGeometry === "roof" && !fresh.roofMarks && !fresh.skylightTags)
+        return fallback;
       return {
         ...fallback,
         drawingGeometry: fresh.drawingGeometry ?? fallback.drawingGeometry,
+        roofMarks: fresh.roofMarks ?? fallback.roofMarks,
         skylightTags: fresh.skylightTags ?? fallback.skylightTags,
       };
     } catch (error) {

@@ -7,6 +7,7 @@ import {
   roofAssemblyDepth,
   surfaceTrusses,
 } from "./preview-trusses";
+import { roofFeatureItems } from "./roof-features";
 import { roofOpenings } from "./roof-openings";
 import { MEMBER_FACE } from "./framing-constants";
 import { modelWallFraming, polygonFraming, roofHeight } from "./framing";
@@ -530,6 +531,7 @@ export function drawModel(
       drawMembers(z.id, rest, p.selected === z.id);
       if (selected.length) drawMembers(p.selected!, selected, true);
     }
+  const annotations = p.openingGuides ? roofFeatureItems(m) : [];
   if (p.roofVisible)
     for (const r of m.roofs) {
       if (!visible(r.levelId)) continue;
@@ -570,6 +572,36 @@ export function drawModel(
           }),
           offset,
         );
+      // Flat review targets only. Their screen symbol is not a cutout or a
+      // modeled diameter. Keep them out of geometry exports and walkthroughs.
+      for (const { id, location, kind } of annotations) {
+        if (!location || location.roofId !== r.id) continue;
+        const selected = p.selected === id;
+        const [x, z] = location.center;
+        const radius = selected ? 0.44 : 0.28;
+        const marker = new THREE.Mesh(
+          new THREE.CircleGeometry(radius, kind === "drain" ? 24 : 4),
+          new THREE.MeshBasicMaterial({
+            color: selected
+              ? "#ffbc17"
+              : kind === "drain"
+                ? "#2856cf"
+                : "#b63075",
+            side: THREE.DoubleSide,
+          }),
+        );
+        marker.rotation.x = -Math.PI / 2;
+        marker.position.set(
+          (x - cx) / 1000,
+          (roofHeight(r.vertices, x, z) +
+            (p.framing ? base + height : 0) +
+            65) /
+            1000,
+          (z - cz) / 1000,
+        );
+        marker.userData.elementId = id;
+        g.add(marker);
+      }
       for (const opening of roofOpenings(m, r)) {
         if (!opening.skylight) continue;
         const selected = p.selected === opening.id;

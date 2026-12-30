@@ -20,6 +20,8 @@ import {
   type ProcessingJob as Job,
 } from "@/lib/processing-jobs";
 import EstimatePanel from "./EstimatePanel";
+import { roofFeatureItems } from "@/lib/roof-features";
+import type { resolveRoofEvidence } from "@/lib/roof-evidence";
 import { roofOpenings } from "@/lib/roof-openings";
 import { modelTrusses, generateTrusses } from "@/lib/trusses";
 import TrussPanel, { TrussSelection } from "./TrussPanel";
@@ -475,7 +477,7 @@ export default function Studio() {
       } else if (e.key === "w") setMode("translate");
       else if (e.key === "e") setMode("rotate");
       else if (e.key === "r") setMode("scale");
-      else if (e.key === "Delete" && selected && !skylight)
+      else if (e.key === "Delete" && selected && !skylight && !feature)
         change(removeElement(model, selected));
     };
     window.addEventListener("keydown", key);
@@ -614,42 +616,45 @@ export default function Studio() {
     [model],
   );
   const linkedCount = skylights.filter((o) => o.match).length;
-  const needsTags =
-    !dirty && skylights.some((o) => !o.roof.skylightMatches?.length);
+  const features = useMemo(() => roofFeatureItems(model), [model]);
+  const feature = features.find((f) => f.id === selected);
+  const needsEvidence =
+    !dirty &&
+    (skylights.some((o) => !o.roof.skylightMatches?.length) ||
+      (!features.length &&
+        model.roofs.some(
+          (r) => r.surface !== "roof-deck" && r.evidence.length,
+        )));
   const [matching, setMatching] = useState(false);
   // Older drafts can lack PDF word positions. Read the saved revision's
   // evidence in the background without starting a job or creating an edit.
   useEffect(() => {
-    if (!projectId || !viewedRevision || !needsTags) {
+    if (!projectId || !viewedRevision || !needsEvidence) {
       setMatching(false);
       return;
     }
     const revision = editorVersion.current;
     const controller = new AbortController();
     setMatching(true);
-    api<
-      {
-        roofId: string;
-        matches: BuildingModel["roofs"][number]["skylightMatches"];
-      }[]
-    >(
+    api<Awaited<ReturnType<typeof resolveRoofEvidence>>>(
       "projects/" +
         projectId +
-        "/skylights?revision=" +
+        "/roof-evidence?revision=" +
         encodeURIComponent(viewedRevision),
       "GET",
       undefined,
       controller.signal,
     )
-      .then((links) => {
+      .then(({ links, features }) => {
         if (
           controller.signal.aborted ||
           revision !== editorVersion.current ||
-          !links.length
+          (!links.length && !features.length)
         )
           return;
         setModel((current) => ({
           ...current,
+          ...(features.length ? { roofFeatures: features } : {}),
           roofs: current.roofs.map((roof) => {
             const link = links.find((l) => l.roofId === roof.id);
             return link ? { ...roof, skylightMatches: link.matches } : roof;
@@ -663,17 +668,25 @@ export default function Studio() {
         if (!controller.signal.aborted) setMatching(false);
       });
     return () => controller.abort();
-  }, [projectId, viewedRevision, needsTags]);
+  }, [projectId, viewedRevision, needsEvidence]);
   const skylight = skylights.find((o) => o.id === selected);
   const selectElement = (id: string) => {
     const opening = skylights.find((o) => o.id === id);
-    if (opening) {
+    const location = features.find((f) => f.id === id)?.location;
+    const roof =
+      opening?.roof ?? model.roofs.find((r) => r.id === location?.roofId);
+    if (roof) {
       setRoofVisible(true);
-      if (levelId && levelId !== opening.roof.levelId)
-        setLevelId(opening.roof.levelId);
+      if (levelId && levelId !== roof.levelId) setLevelId(roof.levelId);
     }
     setSelected(id || null);
   };
+  const featureOptions = features.map((f) => (
+    <option key={f.id} value={f.id}>
+      {f.label}
+      {f.location ? "" : " · drawing only"}
+    </option>
+  ));
   const skylightOptions = (roofId?: string) =>
     skylights
       .filter((o) => !roofId || o.roof.id === roofId)
@@ -1455,20 +1468,74 @@ export default function Studio() {
                         }}
                       />
                       <div className="viewport-caption">
-                        {skylight
-                          ? skylight.match
-                            ? skylight.label
-                            : skylight.label + " · " + skylight.tags.join(" / ")
-                          : "Select an element, then drag its handles. W move · E rotate · R resize"}
+                        {feature
+                          ? feature.label + " · review only"
+                          : skylight
+                            ? skylight.match
+                              ? skylight.label
+                              : skylight.label +
+                                " · " +
+                                skylight.tags.join(" / ")
+                            : "Select an element, then drag its handles. W move · E rotate · R resize"}
                       </div>
                     </div>
                     <aside className="inspector">
                       <div className="section-label">
-                        {element || selectedTruss || skylight
+                        {element || selectedTruss || skylight || feature
                           ? "SELECTED ELEMENT"
                           : "MODEL INSPECTOR"}
                       </div>
-                      {skylight && skylight.size ? (
+                      {feature ? (
+                        <>
+                          <h3>{feature.label}</h3>
+                          <select
+                            aria-label="Inspect roof feature"
+                            value={feature.id}
+                            onChange={(e) => selectElement(e.target.value)}
+                          >
+                            {featureOptions}
+                          </select>
+                          <p>
+                            {feature.location
+                              ? feature.kind === "drain"
+                                ? "Likely roof drain. The marker shows the symbol’s approximate location. Verify the opening size and routing."
+                                : "The marker shows the overhang callout. Check the roof edge against the wall below."
+                              : feature.kind === "chimney"
+                                ? "Verify the chimney footprint and flue location on the plan before creating a roof opening."
+                                : feature.kind === "parapet"
+                                  ? "Check which roof edges carry this parapet. Confirm the height and extent before modeling."
+                                  : "Drawing evidence only. Verify the location and extent before modeling."}
+                          </p>
+                          <p className="fineprint">
+                            Review only. Framing and pricing are unchanged.
+                          </p>
+                          {feature.evidence.length > 1 && (
+                            <p>
+                              {feature.evidence.length} drawing references.
+                              Repeated views may show the same feature.
+                            </p>
+                          )}
+                          {feature.evidence.map((e, i) => (
+                            <button
+                              key={i}
+                              className="evidence"
+                              onClick={() =>
+                                setSource({ ...e, tag: feature.label })
+                              }
+                            >
+                              View {e.sheet || "drawing"} · page {e.page}
+                              {feature.evidence.length > 1 && (
+                                <small>Reference {i + 1}</small>
+                              )}
+                            </button>
+                          ))}
+                          <div className="actions">
+                            <button onClick={() => setSelected(null)}>
+                              Deselect
+                            </button>
+                          </div>
+                        </>
+                      ) : skylight && skylight.size ? (
                         <>
                           <h3>{skylight.label}</h3>
                           <select
@@ -1554,8 +1621,67 @@ export default function Studio() {
                                   " of " +
                                   skylights.length +
                                   " skylight tags matched to the roof plan."}{" "}
-                              Select a blue opening to inspect it.
+                              Select a teal opening to inspect it.
                             </p>
+                          )}
+                          {features.length > 0 && (
+                            <div
+                              className="roof-review"
+                              role="group"
+                              aria-label="Review roof features"
+                            >
+                              <strong>Roof features to review</strong>
+                              {(
+                                [
+                                  "drain",
+                                  "overhang",
+                                  "chimney",
+                                  "parapet",
+                                ] as const
+                              ).map((kind) => {
+                                const items = features.filter(
+                                  (f) => f.kind === kind,
+                                );
+                                if (!items.length) return null;
+                                const drawingOnly = items.every(
+                                  (item) => !item.location,
+                                );
+                                const count = drawingOnly
+                                  ? items.reduce(
+                                      (n, item) => n + item.evidence.length,
+                                      0,
+                                    )
+                                  : items.length;
+                                const title = {
+                                  drain: "Possible drains",
+                                  overhang: "Overhangs",
+                                  chimney: "Chimney",
+                                  parapet: "Parapet",
+                                }[kind];
+                                return (
+                                  <button
+                                    key={kind}
+                                    onClick={() => selectElement(items[0].id)}
+                                  >
+                                    <i
+                                      className={
+                                        drawingOnly ? "reference" : kind
+                                      }
+                                      aria-hidden="true"
+                                    />
+                                    {title}
+                                    <span>
+                                      {count}
+                                      {drawingOnly
+                                        ? count === 1
+                                          ? " note"
+                                          : " notes"
+                                        : ""}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           )}
                           <div className="stats">
                             <b>{model.walls.length}</b> walls{" "}
@@ -1578,6 +1704,11 @@ export default function Studio() {
                             onChange={(e) => selectElement(e.target.value)}
                           >
                             <option value="">Choose an element…</option>
+                            {features.length > 0 && (
+                              <optgroup label="Roof features to review">
+                                {featureOptions}
+                              </optgroup>
+                            )}
                             {skylights.length > 0 && (
                               <optgroup label="Skylights">
                                 {skylightOptions()}

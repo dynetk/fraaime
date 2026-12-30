@@ -10,7 +10,11 @@ const normalize = (tag: string) => tag.trim().toUpperCase();
 // The evidence box locates the roof on the displayed sheet, not the entire
 // page. Reject distorted registrations and verify against actual PDF strokes
 // on opposite sides of the footprint in both directions.
-function registration(roof: Roof, page: PageEvidence, region: number[]) {
+export function roofRegistration(
+  roof: Roof,
+  page: PageEvidence,
+  region: number[],
+) {
   const { width, height, drawingGeometry } = page;
   if (!drawingGeometry?.runs.length || roof.vertices.length < 3) return;
   const axes = [0, 1].map((i) => {
@@ -61,7 +65,14 @@ function registration(roof: Roof, page: PageEvidence, region: number[]) {
         sides.add(2 * axis + Number(fraction > 0.5));
     }
   }
-  if (sides.size === 4 && supported > total * 0.6) return project;
+  if (sides.size === 4 && supported > total * 0.6)
+    return {
+      project,
+      unproject: (point: number[]) =>
+        axes.map(
+          ({ start, min, scale }, i) => min + (point[i] - start) / scale,
+        ),
+    };
 }
 
 export function matchSkylights(
@@ -94,8 +105,8 @@ export function matchSkylights(
       );
       // A spot elevation or detail on the same page is not another roof.
       const registered = sources.flatMap((source) => {
-        const project = registration(roof, page, source.region!);
-        return project ? [{ project, source }] : [];
+        const registration = roofRegistration(roof, page, source.region!);
+        return registration ? [{ ...registration, source }] : [];
       });
       if (registered.length !== 1) continue;
       const [{ project, source }] = registered;

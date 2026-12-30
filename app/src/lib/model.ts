@@ -342,6 +342,18 @@ export const ModelSchema = ExtractionModelSchema.extend({
       }),
     )
     .max(500),
+  // Review annotations only. Never add penetrations or priced members here.
+  roofFeatures: z
+    .array(
+      z.object({
+        kind: z.enum(["chimney", "parapet", "drain", "overhang"]),
+        inches: z.number().positive().max(12000).optional(),
+        evidence: z.array(Evidence).min(1).max(50),
+        location: z.object({ roofId: id, center: Point }).optional(),
+      }),
+    )
+    .max(500)
+    .optional(),
   detailProvenance: z
     .object({
       version: z.literal(1),

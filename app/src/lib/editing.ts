@@ -107,7 +107,11 @@ export function transformElement(
       r.vertices = r.vertices.map(changeRoofPoint);
       r.voids = r.voids?.map((h) => h.map(changeRoofPoint));
       if (r.skylightMatches)
-        for (const match of r.skylightMatches) match.center = change(match.center);
+        for (const match of r.skylightMatches)
+          match.center = change(match.center);
+      for (const { location } of m.roofFeatures ?? [])
+        if (location?.roofId === r.id)
+          location.center = change(location.center);
     }
   }
   if (o && o.wallId) {
@@ -178,6 +182,14 @@ export function removeElement(input: BuildingModel, id: string) {
       componentIds: a.componentIds.filter((c) => c !== id),
     }));
   }
+  if (m.roofFeatures)
+    m.roofFeatures = m.roofFeatures.filter(({ location, evidence }) =>
+      m.roofs.some((roof) =>
+        location
+          ? roof.id === location.roofId
+          : roof.evidence.some((e) => e.planId === evidence[0].planId),
+      ),
+    );
   return m;
 }
 // A roof added with all stories visible belongs above the highest story.

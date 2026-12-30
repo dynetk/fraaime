@@ -17,7 +17,7 @@ import httpx
 import pdfplumber
 from fastapi import FastAPI, Header, HTTPException
 from PIL import Image
-from drawing_geometry import drawing_geometry, skylight_tags
+from drawing_geometry import drawing_geometry, skylight_tags, roof_marks
 from title_ocr import ocr_file, OCR_VERSION
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter, Transformation, __version__ as PYPDF_VERSION
@@ -166,7 +166,7 @@ def page_file(path: Path, page_number: int, max_pages: int):
     if not vector_available:
         text,text_source=fallback_text(path,page_number,30000)
         warning='Native vector extraction unavailable. Use the rendered drawing and dimensions; do not infer missing geometry from an empty line list.'
-        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=warning+'\n'+text,textSource=text_source,lines=[],images=images,warnings=[warning],drawingGeometry=None)
+        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=warning+'\n'+text,textSource=text_source,lines=[],images=images,warnings=[warning],drawingGeometry=None,skylightTags=[],roofMarks=[])
     with pdfplumber.open(normalized) as doc:
         page=doc.pages[0]
         lines=[]
@@ -186,14 +186,19 @@ def page_file(path: Path, page_number: int, max_pages: int):
         except (TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
             logger.warning('Skipping unreliable drawing marks on page %s',page_number)
             geometry=None
-        text = (visible.extract_text() or '')[:30000]
+        text = visible.extract_text() or ''
+        try:
+            marks = roof_marks(page, width, height, text, (geometry or {}).get('marks', []))
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
+            logger.warning('Skipping unreliable roof marks on page %s', page_number)
+            marks = []
         tags = []
         if re.search(r"\bSK[.0-9-]", text, re.I):
             try:
                 tags = skylight_tags(page, width, height)
             except (TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
                 logger.warning('Skipping unreliable skylight tags on page %s', page_number)
-        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=text,lines=lines,images=images,drawingGeometry=geometry,skylightTags=tags)
+        return dict(evidenceVersion=2,coordinateSpace='displayed-crop-points',page=page_number,width=width,height=height,rotation=0,sourceRotation=original_rotation,text=text[:30000],lines=lines,images=images,drawingGeometry=geometry,skylightTags=tags,roofMarks=marks)
 
 def clip_segment(segment, width, height):
     """Liang-Barsky clipping preserves diagonal direction at the visible boundary."""
