@@ -109,9 +109,11 @@ export function transformElement(
       if (r.skylightMatches)
         for (const match of r.skylightMatches)
           match.center = change(match.center);
-      for (const { location } of m.roofFeatures ?? [])
-        if (location?.roofId === r.id)
-          location.center = change(location.center);
+      for (const { location, solid } of m.roofFeatures ?? []) {
+        if (location?.roofId !== r.id) continue;
+        location.center = change(location.center);
+        if (solid?.type === "chimney") solid.angle += t.rotation;
+      }
     }
   }
   if (o && o.wallId) {

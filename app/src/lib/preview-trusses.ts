@@ -17,10 +17,31 @@ type Level = BuildingModel["levels"][number];
 type Roof = BuildingModel["roofs"][number];
 type Component = BuildingModel["components"][number];
 
+export function roofAssemblyDepth(model: BuildingModel, roof: Roof) {
+  const measured = bearingDepth(model, roof);
+  // A reconstructed feature requires a membrane datum verified independently
+  // of wall tops (which can include the parapet). Keep the default preview
+  // below that surface when no bearing depth or explicit truss layout exists.
+  if (
+    !measured &&
+    roof.surface !== "roof-deck" &&
+    !model.trussZones?.some(
+      (z) =>
+        z.confirmed && z.levelId === roof.levelId && z.kind !== "slab-on-grade",
+    ) &&
+    !model.components.some(
+      (c) => c.kind === "truss" && c.levelId === roof.levelId,
+    ) &&
+    model.roofFeatures?.some((f) => f.solid && f.location?.roofId === roof.id)
+  )
+    return TRUSS_DEPTH;
+  return measured;
+}
+
 // Traced vertices can describe the finished surface instead of the wall top.
 // Infer a vertical depth only when the exterior profiles agree across the
 // plane. A single eave line cannot establish the slope of the underside.
-export function roofAssemblyDepth(model: BuildingModel, roof: Roof) {
+function bearingDepth(model: BuildingModel, roof: Roof) {
   if (roof.surface === "roof-deck" || (!roof.surface && !roof.evidence.length))
     return 0;
   const level = model.levels.find((l) => l.id === roof.levelId);

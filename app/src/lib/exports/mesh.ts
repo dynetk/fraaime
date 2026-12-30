@@ -132,6 +132,10 @@ export async function glb(parts: Part[]) {
     side: THREE.DoubleSide,
     flatShading: true,
   });
+  const chimney = material.clone();
+  chimney.color.setHex(0xb9653c);
+  const parapet = material.clone();
+  parapet.color.setHex(0x477c79);
   for (const part of parts) {
     const g = new THREE.BufferGeometry();
     const positions = new Float32Array(part.faces.length * 9);
@@ -145,7 +149,14 @@ export async function glb(parts: Part[]) {
       }
     g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     g.computeVertexNormals();
-    const mesh = new THREE.Mesh(g, material);
+    const mesh = new THREE.Mesh(
+      g,
+      part.category === "Chimney"
+        ? chimney
+        : part.category === "Parapet"
+          ? parapet
+          : material,
+    );
     mesh.name = part.category + " - " + part.name;
     group.add(mesh);
   }

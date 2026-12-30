@@ -7,7 +7,11 @@ import {
   roofAssemblyDepth,
   surfaceTrusses,
 } from "./preview-trusses";
-import { roofFeatureItems } from "./roof-features";
+import {
+  roofFeatureItems,
+  chimneyOutline,
+  parapetOutlines,
+} from "./roof-features";
 import { roofOpenings } from "./roof-openings";
 import { MEMBER_FACE } from "./framing-constants";
 import { modelWallFraming, polygonFraming, roofHeight } from "./framing";
@@ -531,7 +535,7 @@ export function drawModel(
       drawMembers(z.id, rest, p.selected === z.id);
       if (selected.length) drawMembers(p.selected!, selected, true);
     }
-  const annotations = p.openingGuides ? roofFeatureItems(m) : [];
+  const annotations = roofFeatureItems(m);
   if (p.roofVisible)
     for (const r of m.roofs) {
       if (!visible(r.levelId)) continue;
@@ -572,9 +576,56 @@ export function drawModel(
           }),
           offset,
         );
+      const openings = roofOpenings(m, r);
+      const exclusions = openings
+        .filter((o) => !o.overVoid)
+        .map((o) => o.frame ?? o.ring);
+      for (const { id, label, location, solid, hidden } of annotations) {
+        if (!location || location.roofId !== r.id || !solid || hidden) continue;
+        const chimney = solid.type === "chimney";
+        const outlines = chimney
+          ? [chimneyOutline(location.center, solid)]
+          : parapetOutlines(r, solid, annotations, exclusions);
+        const top = chimney ? solid.rise + solid.referenceOffset : solid.height;
+        const bottom = chimney
+          ? (m.levels.find((l) => l.id === r.levelId)?.elevation ??
+              r.vertices[0][1]) -
+            roofHeight(r.vertices, location.center[0], location.center[1])
+          : 0;
+        if (top <= bottom) continue;
+        // The parent carries the edit handles. Export solids as separate named parts.
+        const parent = p.openingGuides ? g : new THREE.Group();
+        if (parent !== g) {
+          parent.position.copy(g.position);
+          parent.name = label + " (review)";
+          parent.userData = {
+            levelId: r.levelId,
+            category: chimney ? "Chimney" : "Parapet",
+          };
+          root.add(parent);
+        }
+        for (const outline of outlines) {
+          const color =
+            p.selected === id ? "#ffbc17" : chimney ? "#b9653c" : "#477c79";
+          const mesh = new THREE.Mesh(
+            extrude(new THREE.Shape(outline.map(local)), top - bottom, bottom),
+            material(color),
+          );
+          // A traced wall may already reach the coping. Prefer the review
+          // material on shared faces without shifting exported coordinates.
+          if (!chimney) {
+            mesh.material.polygonOffset = true;
+            mesh.material.polygonOffsetFactor = -1;
+            mesh.material.polygonOffsetUnits = -2;
+          }
+          mesh.userData.elementId = id;
+          parent.add(mesh);
+        }
+      }
       // Flat review targets only. Their screen symbol is not a cutout or a
       // modeled diameter. Keep them out of geometry exports and walkthroughs.
-      for (const { id, location, kind } of annotations) {
+      for (const { id, location, kind, solid } of annotations) {
+        if (!p.openingGuides || solid) continue;
         if (!location || location.roofId !== r.id) continue;
         const selected = p.selected === id;
         const [x, z] = location.center;
@@ -602,7 +653,7 @@ export function drawModel(
         marker.userData.elementId = id;
         g.add(marker);
       }
-      for (const opening of roofOpenings(m, r)) {
+      for (const opening of openings) {
         if (!opening.skylight) continue;
         const selected = p.selected === opening.id;
         const inner = opening.ring.map(local);

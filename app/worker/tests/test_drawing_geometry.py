@@ -137,3 +137,21 @@ def test_roof_dimensions_match_their_own_axis_and_do_not_infer_chimney_height():
         ('parapet', 6), ('chimney', None), ('overhang', 20), ('overhang', 36), ('drain-note', None)]
     dims.append(dict(axis=1, inches=60, region=[.65,.61,.7,.68]))
     assert 'inches' not in read()[2]
+
+
+def test_profile_uses_opposite_grid_labels_and_keeps_elevations_separate():
+    from drawing_geometry import roof_profile
+    chars = list(text("1369' - 2\""))
+    words = [dict(text=name, x0=x-2, x1=x+2, top=y-2, bottom=y+2)
+             for name, x, y in [('a', 32, 5), ('A', 32, 195), ('B', 70, 40),
+                                ('2', 6, 28), ('2', 180, 28), ('FIREPLACE', 100, 130)]]
+    page = SimpleNamespace(chars=chars, extract_words=lambda: words, curves=[
+        dict(x0=29, x1=31, top=80, bottom=82, width=2, height=2, fill=True)])
+    profile = roof_profile(page, 200, 200, 'ROOF PLAN')
+    assert profile['grids'] == [dict(name='A', axis=0, at=32), dict(name='2', axis=1, at=28)]
+    assert profile['fireplaces'] == [[.49, .64, .51, .66]]
+    assert profile['spots'][0]['inches'] == 1369 * 12 + 2
+    assert profile['spots'][0]['anchor'] == [30, 81]
+    assert not dimension_marks(chars, 200, 200)
+    page.curves.append(dict(page.curves[0]))
+    assert 'anchor' not in roof_profile(page, 200, 200, 'ROOF PLAN')['spots'][0]

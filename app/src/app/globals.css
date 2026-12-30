@@ -454,6 +454,21 @@ main {
   height: 8px;
   border: 1px solid var(--muted);
 }
+.roof-review .chimney {
+  background: #b9653c;
+}
+.roof-review .parapet {
+  background: #477c79;
+}
+.roof-dimensions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.roof-dimensions .field {
+  flex: 1;
+  min-width: 0;
+}
 .roof-review .drain {
   background: #2856cf;
   border: none;

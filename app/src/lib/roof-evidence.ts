@@ -1,3 +1,4 @@
+import { reconstructRoof, type Drawing } from "./roof-reconstruction";
 import type { BuildingModel } from "./model";
 import type { RoofFeature } from "./roof-features";
 import { sheetKind, MAX_SHELL_PAGES } from "./sheet-selection";
@@ -144,23 +145,40 @@ export async function resolveRoofEvidence(
   read = pageEvidence,
 ) {
   const features: RoofFeature[] = [];
+  const drawings = new Map<string, Drawing[]>();
+  const profiles = new Set(
+    plans.flatMap(({ id, manifest }) =>
+      (manifest?.sheets ?? [])
+        .filter((s) => ["floor-plan", "roof-plan"].includes(sheetKind(s)))
+        .map((s) => id + ":" + s.page),
+    ),
+  );
   const cache = new Map<string, Promise<PageEvidence>>();
   const load = (id: string, page: number) => {
     const key = id + ":" + page;
     if (!cache.has(key))
       cache.set(
         key,
-        read(id, page, undefined, "roof").then((p) => ({
-          ...p,
-          images: [],
-          text: "",
-          lines: [],
-        })),
+        read(id, page, undefined, profiles.has(key) ? "profile" : "roof").then(
+          (p) => ({
+            ...p,
+            images: [],
+            lines: [],
+          }),
+        ),
       );
     return cache.get(key)!;
   };
   const links = await resolveSkylights(model, plans, load);
-  if (model.roofFeatures?.length) return { links, features };
+  const saved = model.roofFeatures;
+  if (saved?.length) {
+    if (
+      saved.some((f) => f.solid) ||
+      !saved.some((f) => f.kind === "chimney" || f.kind === "parapet")
+    )
+      return { links, features };
+    features.push(...saved);
+  }
   const sheets = plans.flatMap(({ id, manifest }) => {
     const roofs = model.roofs.filter(
       (r) =>
@@ -171,6 +189,7 @@ export async function resolveRoofEvidence(
       .filter((s) => {
         if (s.review?.decision === "exclude") return false;
         const kind = sheetKind(s);
+        if (kind === "floor-plan") return /\bFIREPLACE\b/i.test(s.text);
         return kind === "roof-plan"
           ? roofs.some((r) =>
               r.evidence.some((e) => e.planId === id && e.page === s.page),
@@ -180,14 +199,43 @@ export async function resolveRoofEvidence(
       })
       .map((sheet) => ({ id, sheet, roofs }));
   });
-  if (sheets.length > MAX_SHELL_PAGES) return { links, features };
+  if (sheets.length > MAX_SHELL_PAGES) return { links, features: [] };
   for (const { id, sheet, roofs } of sheets) {
     try {
       const page = await load(id, sheet.page);
-      if (page.page === sheet.page) collect(features, roofs, id, sheet, page);
+      if (
+        page.page !== sheet.page ||
+        page.rotation !== 0 ||
+        page.coordinateSpace !== "displayed-crop-points"
+      )
+        continue;
+      const kind = sheetKind(sheet);
+      if (!saved?.length && kind !== "floor-plan")
+        collect(features, roofs, id, sheet, page);
+      const group = drawings.get(id) ?? [];
+      group.push({
+        kind,
+        page,
+        sheet:
+          roofs
+            .flatMap((r) => r.evidence)
+            .find((e) => e.planId === id && e.page === sheet.page)?.sheet ||
+          sheet.sheet,
+      });
+      drawings.set(id, group);
     } catch {
       console.warn("Roof feature evidence unavailable for page", sheet.page);
     }
   }
-  return { links, features };
+  for (const [id, group] of drawings) {
+    try {
+      reconstructRoof(model, id, group, features);
+    } catch {
+      console.warn("Skipping unreliable roof reconstruction");
+    }
+  }
+  return {
+    links,
+    features: saved?.length && !features.some((f) => f.solid) ? [] : features,
+  };
 }

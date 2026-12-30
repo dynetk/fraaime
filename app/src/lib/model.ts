@@ -345,12 +345,39 @@ export const ModelSchema = ExtractionModelSchema.extend({
   // Review annotations only. Never add penetrations or priced members here.
   roofFeatures: z
     .array(
-      z.object({
-        kind: z.enum(["chimney", "parapet", "drain", "overhang"]),
-        inches: z.number().positive().max(12000).optional(),
-        evidence: z.array(Evidence).min(1).max(50),
-        location: z.object({ roofId: id, center: Point }).optional(),
-      }),
+      z
+        .object({
+          kind: z.enum(["chimney", "parapet", "drain", "overhang"]),
+          inches: z.number().positive().max(12000).optional(),
+          evidence: z.array(Evidence).min(1).max(50),
+          location: z.object({ roofId: id, center: Point }).optional(),
+          solid: z
+            .discriminatedUnion("type", [
+              z.object({
+                type: z.literal("chimney"),
+                width: z.number().positive().max(20000),
+                depth: z.number().positive().max(10000),
+                rise: z.number().positive().max(10000),
+                referenceOffset: z.number().min(0).max(3000),
+                angle: z.number().finite(),
+              }),
+              z.object({
+                type: z.literal("parapet"),
+                ring: z.number().int().min(0).max(50),
+                edge: z.number().int().nonnegative().max(1000),
+                thickness: z.number().positive().max(1000),
+                height: z.number().positive().max(3000),
+                basis: z.enum(["spot", "section", "return", "conflict"]),
+              }),
+            ])
+            .optional(),
+          edited: z.boolean().optional(),
+          hidden: z.boolean().optional(),
+        })
+        .refine(
+          (f) => !f.solid || (f.solid.type === f.kind && !!f.location),
+          "A 3D roof feature needs a matching type and roof location.",
+        ),
     )
     .max(500)
     .optional(),

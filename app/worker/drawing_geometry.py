@@ -8,7 +8,7 @@ import re
 _DIM = re.compile(r"""(?<![\d./])([0-9]{1,3})\s*['′]\s*[-–]?\s*([0-9]{1,2})(?:\s+([1-9]\d?)/(2|4|8|16))?\s*["″](?![\d/])""")
 
 
-def dimension_marks(chars, width, height):
+def dimension_marks(chars, width, height, pattern=_DIM):
     groups = defaultdict(list)
     for char in chars[:60000]:
         a, b, _, _, _, _ = char.get('matrix', [0]*6)
@@ -31,7 +31,7 @@ def dimension_marks(chars, width, height):
             if group and (c is None or c[0]-group[-1][0] > 1.3*size):
                 text = ''.join(ch[1] for ch in group)
                 if len(text)==len(group):
-                    for m in _DIM.finditer(text):
+                    for m in pattern.finditer(text):
                         feet, inches, num, den = map(int, m.groups('0'))
                         if den:
                             if num >= den:
@@ -319,3 +319,49 @@ def roof_marks(page, width, height, text, dimensions):
             if len(result) > 500:
                 return []
     return result if len(result) <= 500 else []
+
+
+def roof_profile(page, width, height, text):
+    """Keep grid ties, fireplace labels and spot elevations separate from length marks."""
+    result = dict(grids=[], fireplaces=[], spots=[])
+    if len(page.chars) > 60000 or not re.search(r'FIREPLACE|ROOF\s+PLAN', text, re.I):
+        return result
+    words = page.extract_words()
+    labels = defaultdict(list)
+    for word in words:
+        name = word['text'].upper()
+        x, y, u, v = (word[k] for k in ('x0', 'top', 'x1', 'bottom'))
+        if not (0 <= x < u <= width and 0 <= y < v <= height):
+            continue
+        if name == 'FIREPLACE':
+            result['fireplaces'].append([x/width, y/height, u/width, v/height])
+        if re.fullmatch(r'[A-Z]|\d{1,2}[A-Z]?', name):
+            labels[name].append(((x+u)/2, (y+v)/2))
+
+    # Grid names repeat at opposite ends of a long axis, unlike most room text.
+    for name, points in labels.items():
+        if len(points) > 60:
+            continue
+        for axis, span in enumerate((height, width)):
+            matches = {(round((p[axis]+q[axis])/2, 1)) for p in points for q in points
+                       if abs(p[axis]-q[axis]) < 1 and q[1-axis]-p[1-axis] > span*.5}
+            if len(matches) == 1:
+                result['grids'].append(dict(name=name, axis=axis, at=matches.pop()))
+    # A filled dot at the end of a short elevation leader identifies the edge.
+    dots = []
+    if len(page.curves) <= 200000:
+        dots = [((c['x0']+c['x1'])/2, (c['top']+c['bottom'])/2) for c in page.curves
+                if c.get('fill') and 1 <= c['width'] <= 5 and abs(c['height']-c['width']) < .15]
+    if len(dots) > 3000:
+        dots = []
+    spot_pattern = re.compile(_DIM.pattern.replace('{1,3}', '{3,5}', 1))
+    for mark in dimension_marks(page.chars, width, height, spot_pattern):
+        if mark['axis'] != 0:
+            continue
+        x, y, u, v = mark['region']
+        anchors = [(a,b) for a,b in dots if
+                   min(abs(a-x*width), abs(a-u*width)) < 8 and 0 <= b-v*height <= 6]
+        if len(anchors) == 1:
+            mark['anchor'] = list(anchors[0])
+        result['spots'].append(mark)
+    return {key: items if len(items) <= 500 else [] for key,items in result.items()}

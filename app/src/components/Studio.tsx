@@ -20,6 +20,7 @@ import {
   type ProcessingJob as Job,
 } from "@/lib/processing-jobs";
 import EstimatePanel from "./EstimatePanel";
+import { RoofSolidInspector } from "./RoofSolidInspector";
 import { roofFeatureItems } from "@/lib/roof-features";
 import type { resolveRoofEvidence } from "@/lib/roof-evidence";
 import { roofOpenings } from "@/lib/roof-openings";
@@ -621,7 +622,11 @@ export default function Studio() {
   const needsEvidence =
     !dirty &&
     (skylights.some((o) => !o.roof.skylightMatches?.length) ||
-      (!features.length &&
+      ((!features.length ||
+        (!features.some((f) => f.solid) &&
+          features.some(
+            (f) => f.kind === "chimney" || f.kind === "parapet",
+          ))) &&
         model.roofs.some(
           (r) => r.surface !== "roof-deck" && r.evidence.length,
         )));
@@ -684,7 +689,7 @@ export default function Studio() {
   const featureOptions = features.map((f) => (
     <option key={f.id} value={f.id}>
       {f.label}
-      {f.location ? "" : " · drawing only"}
+      {f.hidden ? " · hidden" : f.location ? "" : " · drawing only"}
     </option>
   ));
   const skylightOptions = (roofId?: string) =>
@@ -1495,21 +1500,31 @@ export default function Studio() {
                           >
                             {featureOptions}
                           </select>
-                          <p>
-                            {feature.location
-                              ? feature.kind === "drain"
-                                ? "Likely roof drain. The marker shows the symbol’s approximate location. Verify the opening size and routing."
-                                : "The marker shows the overhang callout. Check the roof edge against the wall below."
-                              : feature.kind === "chimney"
-                                ? "Verify the chimney footprint and flue location on the plan before creating a roof opening."
-                                : feature.kind === "parapet"
-                                  ? "Check which roof edges carry this parapet. Confirm the height and extent before modeling."
-                                  : "Drawing evidence only. Verify the location and extent before modeling."}
-                          </p>
+                          {feature.solid ? (
+                            <RoofSolidInspector
+                              model={model}
+                              feature={feature}
+                              spacing={spacing}
+                              readOnly={readOnly}
+                              onChange={change}
+                            />
+                          ) : (
+                            <p>
+                              {feature.location
+                                ? feature.kind === "drain"
+                                  ? "Likely roof drain. The marker shows the symbol’s approximate location. Verify the opening size and routing."
+                                  : "The marker shows the overhang callout. Check the roof edge against the wall below."
+                                : feature.kind === "chimney"
+                                  ? "Verify the chimney footprint and flue location on the plan before creating a roof opening."
+                                  : feature.kind === "parapet"
+                                    ? "Check which roof edges carry this parapet. Confirm the height and extent before modeling."
+                                    : "Drawing evidence only. Verify the location and extent before modeling."}
+                            </p>
+                          )}
                           <p className="fineprint">
                             Review only. Framing and pricing are unchanged.
                           </p>
-                          {feature.evidence.length > 1 && (
+                          {!feature.solid && feature.evidence.length > 1 && (
                             <p>
                               {feature.evidence.length} drawing references.
                               Repeated views may show the same feature.
@@ -1525,7 +1540,11 @@ export default function Studio() {
                             >
                               View {e.sheet || "drawing"} · page {e.page}
                               {feature.evidence.length > 1 && (
-                                <small>Reference {i + 1}</small>
+                                <small>
+                                  {feature.solid
+                                    ? e.note
+                                    : "Reference " + (i + 1)}
+                                </small>
                               )}
                             </button>
                           ))}
@@ -1656,7 +1675,9 @@ export default function Studio() {
                                   drain: "Possible drains",
                                   overhang: "Overhangs",
                                   chimney: "Chimney",
-                                  parapet: "Parapet",
+                                  parapet: drawingOnly
+                                    ? "Parapet"
+                                    : "Parapet runs",
                                 }[kind];
                                 return (
                                   <button
